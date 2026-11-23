@@ -173,6 +173,19 @@ def toolchain():
             "make": shutil.which("make") or shutil.which("ninja")}
 
 
+def nvcc_version():
+    """Version du CUDA Toolkit qui compile les moteurs (« 13.3 »), ou "" sans nvcc."""
+    nvcc = toolchain()["nvcc"]
+    if not nvcc:
+        return ""
+    try:
+        out = subprocess.run([nvcc, "--version"], capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    m = re.search(r"release (\d+\.\d+)", out)
+    return m.group(1) if m else ""
+
+
 def plan():
     """Propose la meilleure façon d'installer le moteur SUR CETTE MACHINE, avec la
     raison. Renvoie {method, variant, label, reason, alternatives}."""
@@ -361,7 +374,8 @@ def build_cuda(job):
     for p in (build_dir / "bin").iterdir():
         if p.is_file():
             shutil.copy2(p, target / p.name)
-    (target / "VERSION").write_text(json.dumps({"tag": tag, "variant": "cuda-local", "label": "CUDA (compilé ici)"}))
+    (target / "VERSION").write_text(json.dumps({"tag": tag, "variant": "cuda-local", "label": "CUDA (compilé ici)",
+                                                "cuda": nvcc_version()}))
     shutil.rmtree(src_dir, ignore_errors=True)  # sources + objets (≈ 0,5 Go) : inutiles une fois copié
     set_bin(str(target / "llama-server"))
     job.set(1.0, f"compilé : CUDA ({tag})")

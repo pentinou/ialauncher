@@ -102,7 +102,10 @@ def install(job, method, variant, label):
     exe = next((p for p in target.rglob(EXE) if p.is_file()), None)
     if not exe:
         raise RuntimeError("sd-server introuvable après installation")
-    (target / "VERSION").write_text(json.dumps({"tag": tag, "variant": variant, "label": label}))
+    marker = {"tag": tag, "variant": variant, "label": label}
+    if method == "build":
+        marker["cuda"] = engine.nvcc_version()     # une mise à jour de CUDA demandera de recompiler
+    (target / "VERSION").write_text(json.dumps(marker))
     cfg = engine.load_config()
     cfg["sd_bin"] = str(exe)
     engine.save_config(cfg)

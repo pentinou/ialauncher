@@ -661,6 +661,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"job": j.to_dict()})
         if path == "/api/updates/accept":
             return self._json(updates.accept(b))
+        if path == "/api/cuda/update":
+            if jobs.running("cuda") or jobs.running("engine") or jobs.running("sd-engine"):
+                return self._json({"error": "une installation ou une compilation est déjà en cours"}, 409)
+            j = jobs.start("cuda", f"CUDA Toolkit {b.get('version', '')}", lambda job: updates.update_cuda(job, b.get("version", "")))
+            return self._json({"job": j.to_dict()})
+        if path == "/api/updates/upgrade":
+            j = jobs.start("model-upgrade", f"Mise à jour — {b.get('label', '')}", lambda job: updates.upgrade(job, b))
+            return self._json({"job": j.to_dict()})
         if path == "/api/updates/ignore":
             updates.ignore(b["repo"])
             return self._json({"ok": True})

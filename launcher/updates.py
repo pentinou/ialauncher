@@ -7,8 +7,9 @@ version (3.6, 2…) et autres mots (35b, a3b, klein…). On cherche ensuite sur 
 Face, chez le même publieur et quelques quantiseurs reconnus, les dépôts GGUF de la
 même famille publiés après lui : version plus récente, ou même version avec un nom en
 partie différent (variante, nouvelle branche). Rien ne change sans validation : le
-modèle retenu remplace l'ancien dans le catalogue (fichier catalog-user.json), et les
-fichiers déjà téléchargés restent sur le disque.
+modèle retenu remplace l'ancien dans le catalogue (fichier catalog-user.json). Pour une
+nouvelle version d'un modèle téléchargé, upgrade() télécharge la nouvelle puis supprime
+l'ancienne ; une variante est seulement ajoutée au catalogue.
 
 Pour l'image et la vidéo, un modèle a besoin d'un encodeur de texte, d'un VAE et de
 réglages : la fiche est pré-remplie d'après la documentation de stable-diffusion.cpp
@@ -22,6 +23,7 @@ import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from html import unescape
+from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import quote
 
@@ -111,7 +113,82 @@ def _check_llama():
         "method": "build" if m.get("variant") == "cuda-local" else "prebuilt",
         "variant": m.get("variant", ""), "label": m.get("label", "")}}
     it["long"] = "compilation locale (5 à 15 min)" if m.get("variant") == "cuda-local" else "téléchargement"
+    _rebuild_note(it, b, m)
     return it
+
+
+def _rebuild_note(it, b, m):
+    """Moteur compilé ici : recompilation conseillée si le CUDA Toolkit a changé depuis."""
+    if m.get("variant") != "cuda-local":
+        return
+    cur = engine.nvcc_version()
+    if not cur:
+        return
+    if not m.get("cuda"):
+        # compilé avant que le marqueur ne note la version de CUDA : c'est celle d'aujourd'hui
+        f = next((p for p in (Path(b).parent / "VERSION", Path(b).parent.parent / "VERSION") if p.exists()), None)
+        if f:
+            f.write_text(json.dumps({**m, "cuda": cur}))
+        return
+    if m["cuda"] != cur:
+        it["update"] = True
+        it["note"] = f"compilé avec CUDA {m['cuda']}, CUDA {cur} installé depuis : recompilation conseillée"
+
+
+CUDA_REPO = "https://developer.download.nvidia.com/compute/cuda/repos/wsl-ubuntu/x86_64/"
+CUDA_HELPER = "/usr/local/sbin/ialauncher-cuda-update"
+_cuda_latest = {}
+
+
+def _check_cuda():
+    """CUDA Toolkit, uniquement depuis le dépôt NVIDIA pour WSL : sans pilote Linux (sous WSL,
+    c'est le pilote Windows qui sert), il a souvent une ou deux versions de retard sur le
+    dépôt Ubuntu classique, mais c'est la voie compatible."""
+    it = {"id": "cuda", "name": "CUDA Toolkit", "role": "compile llama.cpp et stable-diffusion.cpp (dépôt NVIDIA pour WSL)",
+          "installed": "", "latest": "", "update": False, "replace": False}
+    if not os.path.isdir("/usr/lib/wsl"):
+        it["note"] = "vérifié seulement sous WSL"
+        return it
+    it["installed"] = engine.nvcc_version()
+    if not it["installed"]:
+        it["note"] = "non installé (inutile si les moteurs sont téléchargés tout faits)"
+        return it
+    if time.time() - _cuda_latest.get("at", 0) > SCAN_TTL:
+        vers = re.findall(r"cuda-toolkit-(\d+)-(\d+)_", download.fetch_text(CUDA_REPO))
+        _cuda_latest.update(at=time.time(), v="%d.%d" % max((int(a), int(b)) for a, b in vers))
+    it["latest"] = _cuda_latest["v"]
+    num = lambda v: tuple(int(x) for x in v.split("."))  # noqa: E731
+    if num(it["latest"]) <= num(it["installed"]):
+        return it
+    it["update"] = True
+    drv = engine.driver_cuda_version()
+    if drv and drv < float(it["latest"]):
+        it["note"] = (f"le pilote NVIDIA de Windows ne gère que CUDA {drv:g} : mettez-le à jour sous Windows "
+                      "(application NVIDIA), puis revenez ici")
+        return it
+    if subprocess.run(["sudo", "-n", "-l", CUDA_HELPER], capture_output=True).returncode != 0:
+        script = Path(__file__).resolve().parent.parent / "linux" / "cuda-update.sh"
+        it["note"] = ("bouton indisponible : le launcher n'a pas le droit d'installer CUDA. "
+                      f"À faire une fois dans Ubuntu : sudo sh {script} --installer")
+        return it
+    it["action"] = {"url": "/api/cuda/update", "body": {"version": it["latest"]}}
+    it["long"] = ("installation par apt (environ 3 Go), puis recompilez llama.cpp et stable-diffusion.cpp "
+                  "(ils seront signalés ci-dessous)")
+    return it
+
+
+def update_cuda(job, version):
+    if not re.fullmatch(r"\d{2}\.\d{1,2}", version or ""):
+        raise ValueError("version de CUDA invalide")
+    job.set(0.02, f"installation de CUDA {version} (apt)…")
+    engine._stream(["sudo", "-n", CUDA_HELPER, version.replace(".", "-")], dict(os.environ), job, 0.02, 0.98)
+    if job.cancel_requested:
+        return None
+    now = engine.nvcc_version()
+    if now != version:
+        raise RuntimeError(f"CUDA {version} installé, mais nvcc répond encore {now or 'rien'} : voir /usr/local/cuda")
+    job.set(1.0, f"CUDA {version} installé : recompilez llama.cpp et stable-diffusion.cpp")
+    return {"ok": True}
 
 
 def _sd_num(tag):
@@ -134,6 +211,7 @@ def _check_sd():
             "method": "build" if m.get("variant") == "cuda-local" else "prebuilt",
             "variant": m.get("variant", ""), "label": m.get("label", "")}}
         it["long"] = "compilation locale (10 à 20 min)" if m.get("variant") == "cuda-local" else "téléchargement"
+        _rebuild_note(it, b, m)
     return it
 
 
@@ -186,16 +264,16 @@ def _check_whisper():
 
 
 def engines():
-    names = {_check_llama: "llama.cpp", _check_sd: "stable-diffusion.cpp", _check_ace: "ACE-Step",
-             _check_ytdlp: "yt-dlp + Deno", _check_whisper: "whisper.cpp"}
+    names = {_check_cuda: "CUDA Toolkit", _check_llama: "llama.cpp", _check_sd: "stable-diffusion.cpp",
+             _check_ace: "ACE-Step", _check_ytdlp: "yt-dlp + Deno", _check_whisper: "whisper.cpp"}
 
     def safe(fn):
         try:
             return fn()
         except Exception as e:  # noqa: BLE001 — hors ligne, GitHub limité…
             return {"id": fn.__name__, "name": names[fn], "error": str(e)[:200]}
-    with ThreadPoolExecutor(5) as ex:
-        return list(ex.map(safe, [_check_llama, _check_sd, _check_ace, _check_ytdlp, _check_whisper]))
+    with ThreadPoolExecutor(6) as ex:
+        return list(ex.map(safe, list(names)))
 
 # ---------------------------------------------------------------- noms de modèles
 
@@ -381,14 +459,33 @@ def scan(force=False):
 
 
 def _filter(out):
-    """Retire ce qui a été ignoré ou ajouté au catalogue depuis la recherche."""
+    """Retire ce qui a été ignoré ou ajouté au catalogue depuis la recherche, et ajoute ce
+    qui est installé (ancienne version) et ce qui serait téléchargé (nouvelle version)."""
     u = load_user()
-    gone = set(u["ignored"]) | {e["repo"] for e in catalog.CATALOG} | {e.get("repo", "") for e in u["gen"]}
+    md = paths.models_dir()
+    downloaded = {d.name.replace("__", "/", 1) for d in md.iterdir() if d.is_dir()} if md.is_dir() else set()
+    gone = set(u["ignored"]) | {e["repo"] for e in catalog.CATALOG} | {e.get("repo", "") for e in u["gen"]} | downloaded
     groups = []
     for g in out["groups"]:
         cands = [c for c in g["candidates"] if c["repo"] not in gone]
-        if cands and (g["kind"] == "llm" or gen_catalog.find(g["ref"]["key"]) and not gen_catalog.find(g["ref"]["key"]).get("hidden")):
-            groups.append({**g, "candidates": cands})
+        if not cands:
+            continue
+        if g["kind"] == "llm":
+            inst = _installed_llm(g["ref"]["repo"])
+            if not inst and not g["ref"]["in_catalog"]:
+                continue      # GGUF téléchargé puis supprimé depuis la recherche
+        else:
+            e = gen_catalog.find(g["ref"]["key"])
+            if not e or e.get("hidden"):
+                continue
+            inst = _installed_gen(e)
+        groups.append({**g, "ref": {**g["ref"], "installed": inst},
+                       "candidates": [{**c, "label": parse(c["repo"])["label"]} for c in cands]})
+    todo = [(g, c) for g in groups if g["kind"] == "llm" and g["ref"]["installed"]
+            for c in g["candidates"] if c["type"] == "version"]
+    with ThreadPoolExecutor(4) as ex:
+        for (g, c), plan in zip(todo, ex.map(lambda gc: _plan_llm(gc[0]["ref"]["installed"], gc[1]["repo"]), todo)):
+            c["plan"] = plan
     return {**out, "groups": groups}
 
 
@@ -397,6 +494,103 @@ def ignore(repo):
     if repo not in u["ignored"]:
         u["ignored"].append(repo)
     _save_user(u)
+
+# ---------------------------------------------------------------- mise à jour en un clic
+
+
+def _qname(file):
+    """« Qwen3.8-27B-UD-Q4_K_S-00001-of-00002.gguf » → « UD-Q4_K_S »."""
+    return models._quant_from_name(models.RE_SHARD.sub("", Path(file).name).removesuffix(".gguf"))
+
+
+def _installed_llm(repo):
+    """Le GGUF que le launcher a téléchargé pour ce dépôt (le plus gros s'il y en a plusieurs), ou None.
+    Les modèles utilisés en place (LM Studio, Ollama) ne comptent pas : le launcher n'y touche pas."""
+    d = paths.models_dir() / repo.replace("/", "__")
+    if not d.is_dir():
+        return None
+    found = {}
+    for f in d.glob("*.gguf"):
+        if models._is_mmproj(f.name) or models._is_draft(f.name) or models._is_aux(f.name):
+            continue
+        m = models.RE_SHARD.search(f.name)
+        q = found.setdefault(models.RE_SHARD.sub("", f.name), {"file": f.name, "quant": _qname(f.name), "size": 0})
+        q["size"] += f.stat().st_size
+        if m and m.group(1) == "00001":
+            q["file"] = f.name
+    if not found:
+        return None
+    mm = sorted(f.name for f in d.glob("*.gguf") if models._is_mmproj(f.name))
+    dr = sorted(f.name for f in d.glob("*.gguf") if models._is_draft(f.name))
+    return {**max(found.values(), key=lambda q: q["size"]), "mmproj": mm[0] if mm else None, "draft": dr[0] if dr else None}
+
+
+def _installed_gen(e):
+    """Taille d'un modèle image / vidéo du catalogue s'il est entièrement téléchargé, sinon None."""
+    files = [sdcpp._dest(r, f) for r, f, _ in e["files"].values()]
+    if not all(p.exists() for p in files):
+        return None
+    main = e["files"].get("diffusion_model") or e["files"].get("model")
+    return {"size": sum(p.stat().st_size for p in files), "quant": _qname(main[1]) if main else ""}
+
+
+def _plan_llm(inst, repo):
+    """Ce que « Mettre à jour » téléchargerait : la même quantification que celle installée,
+    sinon la plus proche en taille ; le mmproj (vision) et le brouillon (MTP) si l'ancien en avait."""
+    try:
+        r = models.hf_repo(repo)
+    except Exception as ex:  # noqa: BLE001
+        return {"error": f"dépôt illisible : {ex}"}
+    if not r["quants"]:
+        return {"error": "aucun GGUF chargeable dans ce dépôt"}
+    same = [q for q in r["quants"] if _qname(q["file"]) == inst["quant"]]
+    q = min(same or r["quants"], key=lambda q: abs(q["size"] - inst["size"]))
+    mm = None
+    if inst["mmproj"] and r["mmprojs"]:
+        suffix = inst["mmproj"].rsplit("-", 1)[-1].lower()
+        mm = next((m for m in r["mmprojs"] if m["file"].rsplit("-", 1)[-1].lower() == suffix), r["mmprojs"][0])
+    dr = None
+    if inst.get("draft") and r["drafts"]:
+        dq = _qname(inst["draft"])
+        dr = next((x for x in r["drafts"] if _qname(x["file"]) == dq), r["drafts"][0])
+    return {"file": q["file"], "quant": _qname(q["file"]),
+            "size": q["size"] + (mm["size"] if mm else 0) + (dr["size"] if dr else 0),
+            "mmproj": mm["file"] if mm else None, "draft": dr["file"] if dr else None, "same": bool(same)}
+
+
+def upgrade(job, b):
+    """Nouvelle version d'un modèle téléchargé : télécharge la nouvelle, la met au catalogue à la
+    place de l'ancienne, puis supprime les fichiers de l'ancienne. Pour l'image et la vidéo, la
+    fiche a déjà été validée (accept) ; seuls les fichiers que plus aucun modèle complet
+    n'utilise sont supprimés (un encodeur ou un VAE partagé reste)."""
+    from . import storage
+    if b["kind"] == "llm":
+        inst = _installed_llm(b["ref"])
+        if not inst:
+            raise RuntimeError("l'ancienne version n'est plus téléchargée")
+        p = _plan_llm(inst, b["repo"])
+        if p.get("error"):
+            raise RuntimeError(p["error"])
+        job.logline(f"{b['repo']} : {p['file']} (installé : {inst['file']})")
+        size = next(q["size"] for q in models.hf_repo(b["repo"])["quants"] if q["file"] == p["file"])
+        models.download_hf(job, b["repo"], p["file"], size, p["mmproj"], p["draft"])
+        if job.cancel_requested:
+            return None
+        if b.get("in_catalog"):
+            accept({"kind": "llm", "repo": b["repo"], "replaces": b["ref"]})
+        old = "path:" + storage._rel(paths.models_dir() / b["ref"].replace("/", "__"))
+    else:
+        sdcpp.download_model(job, b["id"])
+        if job.cancel_requested:
+            return None
+        old = "catalog:" + b["old"]
+    job.set(1.0, "suppression de l'ancienne version…")
+    try:
+        storage.delete(old)
+        job.logline("ancienne version supprimée du disque")
+    except Exception as ex:  # noqa: BLE001 — la mise à jour est faite, seul le ménage a échoué
+        job.logline(f"ancienne version conservée : {ex} (l'onglet Stockage permet de la supprimer)")
+    return {"ok": True}
 
 # ---------------------------------------------------------------- fiche image / vidéo
 

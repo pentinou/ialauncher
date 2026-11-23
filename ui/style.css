@@ -125,6 +125,10 @@ table.cmp th:first-child,table.cmp td:first-child{text-align:left}
 .mode:hover{color:var(--text)}.mode.active{color:var(--text);border-color:var(--acc);background:var(--card2)}
 /* mises à jour */
 .updc{border-top:1px solid var(--line);padding:8px 0 2px;margin-top:8px}
+.upd-v{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:4px 16px;align-items:center;background:var(--card2);border-radius:10px;padding:12px;margin-top:10px}
+.upd-arrow{font-size:24px;color:var(--acc)}.upd-full{grid-column:1/-1}
+@media (max-width:640px){.upd-v{grid-template-columns:1fr}.upd-arrow{transform:rotate(90deg);justify-self:start}}
+.upd-vars{margin-top:16px}.upd-vars summary{cursor:pointer;color:var(--muted)}
 .fiche{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:6px 0}
 /* génération */
 .genwrap{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:18px;margin-top:10px}

@@ -13,7 +13,7 @@ async function loadUpdates() {
       <p class="lead">Les programmes qui font tourner les modèles. Une nouvelle version apporte souvent la prise en charge de nouveaux modèles : mettez-les à jour avant d’essayer un modèle récent.</p>
       <div id="upd-engines"><p class="muted">Vérification des dernières versions…</p></div></section>
     <section class="card"><h1>Nouvelles versions des modèles</h1>
-      <p class="lead">Le launcher compare le nom de chaque modèle (catalogue texte, GGUF téléchargés, catalogue image et vidéo) aux dépôts publiés depuis sur Hugging Face par le même auteur et les quantiseurs reconnus. Il propose une <b>nouvelle version</b> (numéro plus élevé : Qwen 3.6 → 3.8, FLUX.2 → FLUX.3) ou une <b>variante</b> (même modèle, autre branche : Turbo, base, MTP…). Rien ne change sans votre accord : <b>Remplacer</b> met le nouveau modèle à la place de l’ancien dans le catalogue. Les fichiers déjà téléchargés restent sur le disque (l’onglet Stockage permet de les supprimer).</p>
+      <p class="lead">Le launcher cherche sur Hugging Face des versions plus récentes de vos modèles (Qwen 3.5 → 3.8, FLUX.2 → FLUX.3). <b>Mettre à jour</b> télécharge la nouvelle version (même quantification pour le texte), la met au catalogue à la place de l’ancienne, puis supprime les fichiers de l’ancienne, sauf ceux qu’un autre modèle utilise encore. Les <b>variantes</b> (même modèle, autre branche : MTP, QAT, Turbo…) sont regroupées plus bas : on peut les ajouter sans rien remplacer.</p>
       <div class="row-inline"><button class="btn primary" id="upd-scan" onclick="scanUpdates(true)">🔍 Chercher les nouvelles versions</button><span id="upd-when" class="muted small"></span></div>
       <div id="upd-models"></div></section>
     <section class="card"><h1>Choix déjà validés</h1><div id="upd-user" class="small"></div></section>`;
@@ -55,41 +55,72 @@ function renderScan() {
   const s = U.scan;
   $('upd-when').textContent = `dernière recherche : ${new Date(s.at * 1000).toLocaleString('fr-FR')} · ${s.refs} modèles comparés`;
   if (!s.groups.length) { $('upd-models').innerHTML = '<p class="muted">Rien de nouveau : tous vos modèles sont à leur dernière version connue.</p>'; return; }
-  const all = s.groups.flatMap(g => g.candidates), nv = all.filter(c => c.type === 'version').length;
-  const hasV = (g) => g.candidates.some(c => c.type === 'version');
-  const part = (kind, title) => {
-    // les groupes qui ont une nouvelle version d’abord, les simples variantes ensuite
-    const gs = s.groups.map((g, i) => [g, i]).filter(([g]) => g.kind === kind).sort(([a], [b]) => hasV(b) - hasV(a));
-    if (!gs.length) return '';
-    return `<h3 class="small muted" style="margin:14px 0 6px">${title}</h3>` + gs.map(([g, i]) => `
-      <div class="repo"><div><b>${esc(g.ref.name)}</b> <span class="badge">${esc(g.ref.source)}</span> <span class="muted small mono">${esc(g.ref.repo)}</span> <span class="muted small">publié le ${esc(g.ref_created)}</span></div>
-        ${g.candidates.map((c, j) => `<div class="updc">
-          <div><span class="badge ${c.type === 'version' ? 'acc' : ''}">${c.type === 'version' ? 'nouvelle version' : 'variante'}</span>
-            <a href="https://huggingface.co/${esc(c.repo)}" target="_blank" class="mono">${esc(c.repo)}</a>
-            <span class="muted small">${esc(c.created)} · ${fmtN(c.downloads)} téléchargements${c.pipeline ? ' · ' + esc(c.pipeline) : ''}</span></div>
-          <div class="row-inline" style="margin:4px 0">${kind === 'llm'
-            ? `<button class="btn small primary" onclick="acceptLlm(${i},${j})">${g.ref.in_catalog ? 'Remplacer dans le catalogue' : 'Ajouter au catalogue'}</button>
-               <button class="btn small" onclick="previewLlm('${esc(c.repo)}')">voir les quantifications</button>`
-            : `<button class="btn small primary" onclick="openFiche(${i},${j})">Préparer la fiche…</button>`}
-            <button class="btn small" onclick="ignoreCand('${esc(c.repo)}')">ignorer</button></div>
-          <div id="fiche-${i}-${j}"></div></div>`).join('')}
-      </div>`).join('');
+  const vers = [], vars = [];
+  s.groups.forEach((g, i) => g.candidates.forEach((c, j) => (c.type === 'version' ? vers : vars).push([g, c, i, j])));
+  const kindOf = g => g.kind === 'llm' ? 'texte' : g.ref.source.replace('catalogue ', '');
+  const hf = c => `<a href="https://huggingface.co/${esc(c.repo)}" target="_blank">${esc(c.label)}</a>`;
+  const oldSide = g => { const x = g.ref.installed;
+    return x ? `installé : ${x.quant ? `<span class="mono">${esc(x.quant)}</span> · ` : ''}${fmtGB(x.size)}` : '<span class="muted">pas téléchargé</span>'; };
+  const newSide = (g, c) => {
+    if (!g.ref.installed) return '<span class="muted">rien à télécharger : seul le catalogue change</span>';
+    if (g.kind === 'gen') return 'fichiers à vérifier, puis téléchargement';
+    const p = c.plan || {};
+    if (p.error) return `<span class="warn">${esc(p.error)}</span>`;
+    return `à télécharger : <span class="mono">${esc(p.quant)}</span> · ${fmtGB(p.size)}`
+      + (p.same ? '' : '<br><span class="warn small">même quantification absente : la plus proche en taille</span>');
   };
-  $('upd-models').innerHTML = `<p><b>${nv}</b> nouvelle${nv > 1 ? 's' : ''} version${nv > 1 ? 's' : ''} et <b>${all.length - nv}</b> variante${all.length - nv > 1 ? 's' : ''} trouvées.</p>`
-    + part('llm', 'TEXTE (LLM)') + part('gen', 'IMAGE ET VIDÉO');
+  const verHtml = vers.map(([g, c, i, j]) => `<div class="upd-v">
+      <div><div class="muted small">actuel · ${esc(kindOf(g))}</div><b>${esc(g.ref.name)}</b>
+        <div class="small">${oldSide(g)}</div><div class="muted small">publié le ${esc(g.ref_created)}</div></div>
+      <div class="upd-arrow">→</div>
+      <div><div class="muted small">nouvelle version</div><b>${hf(c)}</b>
+        <div class="small">${newSide(g, c)}</div><div class="muted small">publié le ${esc(c.created)} · ${fmtN(c.downloads)} téléchargements</div></div>
+      <div class="upd-full row-inline" style="margin:4px 0 0">
+        <button class="btn small primary" onclick="${g.kind === 'llm' ? 'upgradeLlm' : 'openFiche'}(${i},${j})">${!g.ref.installed ? 'Remplacer dans le catalogue' : g.kind === 'llm' ? 'Mettre à jour' : 'Mettre à jour…'}</button>
+        <button class="btn small" onclick="ignoreCand('${esc(c.repo)}')">ignorer</button></div>
+      <div class="upd-full" id="upd-job-m-${i}-${j}"></div><div class="upd-full" id="fiche-${i}-${j}"></div></div>`).join('');
+  const varHtml = vars.map(([g, c, i, j]) => `<div class="updc">
+      <div><b>${esc(g.ref.name)}</b> → ${hf(c)} <span class="muted small">${esc(kindOf(g))} · ${esc(c.created)} · ${fmtN(c.downloads)} téléchargements</span></div>
+      <div class="row-inline" style="margin:4px 0">${g.kind === 'llm'
+        ? `<button class="btn small" onclick="acceptLlm(${i},${j})">Ajouter au catalogue</button>
+           <button class="btn small" onclick="previewLlm('${esc(c.repo)}')">voir les quantifications</button>`
+        : `<button class="btn small" onclick="openFiche(${i},${j})">Ajouter au catalogue…</button>`}
+        <button class="btn small" onclick="ignoreCand('${esc(c.repo)}')">ignorer</button></div>
+      <div id="fiche-${i}-${j}"></div></div>`).join('');
+  $('upd-models').innerHTML = (vers.length ? verHtml : '<p class="muted">Aucune nouvelle version : vos modèles sont à jour.</p>')
+    + (vars.length ? `<details class="upd-vars"><summary>Autres variantes (${vars.length}) : même modèle, autre branche — rien n’est remplacé</summary>${varHtml}</details>` : '');
 }
 async function ignoreCand(repo) {
   try { await api('/api/updates/ignore', {repo}); } catch (e) { toast(e.message); return; }
   toast(repo + ' ne sera plus proposé'); scanUpdates(false); loadUserChoices();
 }
 function previewLlm(repo) { showMode('text'); showTab('catalog'); openRepo(repo); $('repo-panel').scrollIntoView({behavior: 'smooth'}); }
+// variante : ajoutée au catalogue à côté du modèle d’origine, sans rien remplacer
 async function acceptLlm(i, j) {
   const g = U.scan.groups[i], c = g.candidates[j];
-  if (!confirm(g.ref.in_catalog ? `Remplacer « ${g.ref.name} » par ${c.repo} dans le catalogue texte ?\nLes fichiers déjà téléchargés sont conservés.` : `Ajouter ${c.repo} au catalogue texte ?`)) return;
-  try { await api('/api/updates/accept', {kind: 'llm', repo: c.repo, replaces: g.ref.in_catalog ? g.ref.repo : null}); }
+  if (!confirm(`Ajouter ${c.label} au catalogue texte ?\n« ${g.ref.name} » reste au catalogue.`)) return;
+  try { await api('/api/updates/accept', {kind: 'llm', repo: c.repo, replaces: null}); }
   catch (e) { toast(e.message, 6000); return; }
   toast('Catalogue mis à jour'); loadCatalog(); scanUpdates(false); loadUserChoices();
-  if (confirm('Choisir maintenant une quantification de ' + c.repo + ' et la télécharger ?')) previewLlm(c.repo);
+  if (confirm('Choisir maintenant une quantification de ' + c.label + ' et la télécharger ?')) previewLlm(c.repo);
+}
+// nouvelle version : téléchargement (même quantification), remplacement, suppression de l’ancienne
+async function upgradeLlm(i, j) {
+  const g = U.scan.groups[i], c = g.candidates[j], x = g.ref.installed, p = c.plan || {};
+  if (!x) {
+    if (!confirm(`Remplacer « ${g.ref.name} » par ${c.label} dans le catalogue texte ?\nRien n’est téléchargé : l’ancienne version ne l’était pas non plus.`)) return;
+    try { await api('/api/updates/accept', {kind: 'llm', repo: c.repo, replaces: g.ref.repo}); }
+    catch (e) { toast(e.message, 6000); return; }
+    toast('Catalogue mis à jour'); loadCatalog(); scanUpdates(false); loadUserChoices();
+    return;
+  }
+  if (p.error) { toast(p.error, 6000); return; }
+  if (!confirm(`Mettre à jour « ${g.ref.name} » → ${c.label} ?\n\n1. Téléchargement : ${p.file.split('/').pop()} (${p.quant}, ${fmtGB(p.size)})\n`
+    + `2. ${c.label} remplace l’ancienne version${g.ref.in_catalog ? ' dans le catalogue' : ''}\n`
+    + `3. Suppression de l’ancienne version (${x.quant}, ${fmtGB(x.size)} libérés)\n\nSi le téléchargement échoue, rien n’est supprimé.`)) return;
+  let r; try { r = await api('/api/updates/upgrade', {kind: 'llm', ref: g.ref.repo, repo: c.repo, in_catalog: g.ref.in_catalog, label: `${g.ref.name} → ${c.label}`}); }
+  catch (e) { toast(e.message, 6000); return; }
+  watchJob(r.job.id, `upd-job-m-${i}-${j}`, () => { loadCatalog(); scanUpdates(false); loadUserChoices(); });
 }
 
 // ------------------------------------------------------------------ fiche image / vidéo
@@ -100,7 +131,11 @@ async function openFiche(i, j) {
   catch (e) { box.innerHTML = `<div class="warn-item error">${esc(e.message)}</div>`; return; }
   U.fiches[`${i}-${j}`] = f;
   const id = `${i}-${j}`;
-  box.innerHTML = ficheHtml(id, f, `<button class="btn primary" onclick="acceptFiche('${id}')">✓ Valider : remplacer « ${esc(g.ref.name)} »</button>
+  const label = c.type !== 'version' ? '✓ Ajouter au catalogue'
+    : g.ref.installed ? `✓ Mettre à jour : télécharger, puis supprimer « ${esc(g.ref.name)} »` : `✓ Remplacer « ${esc(g.ref.name)} » dans le catalogue`;
+  box.innerHTML = `<p class="small muted">Un modèle image ou vidéo, c’est plusieurs fichiers (modèle, encodeur de texte, VAE) et des réglages.
+      Le launcher les a remplis d’après le dépôt et la documentation de stable-diffusion.cpp : vérifiez, puis validez.</p>`
+    + ficheHtml(id, f, `<button class="btn primary" onclick="acceptFiche('${id}')">${label}</button>
       <button class="btn" onclick="$('fiche-${id}').innerHTML=''">annuler</button>`);
 }
 // Formulaire d'une fiche image / vidéo (aussi utilisé par « Modèles de base » de la recherche Civitai)
@@ -139,10 +174,19 @@ function readFiche(id) {
   return entry;
 }
 async function acceptFiche(id) {
-  const f = U.fiches[id], entry = readFiche(id);
+  const f = U.fiches[id], entry = readFiche(id), [i, j] = id.split('-').map(Number);
+  const g = U.scan.groups[i], c = g.candidates[j], isVer = c.type === 'version', tab = f.kind === 'video' ? 'Vidéo' : 'Image';
+  if (!isVer) entry.replaces = null;     // variante : ajoutée à côté, rien n’est remplacé
   let r; try { r = await api('/api/updates/accept', {kind: 'gen', entry}); } catch (e) { toast(e.message, 8000); return; }
-  toast(`« ${entry.name} » remplace l’ancien modèle dans l’onglet ${f.kind === 'video' ? 'Vidéo' : 'Image'} (à télécharger)`, 6000);
-  G.models = {}; scanUpdates(false); loadUserChoices();
+  G.models = {}; loadUserChoices();
+  if (!isVer || !g.ref.installed) {
+    toast(`« ${entry.name} » ${isVer ? 'remplace l’ancien modèle' : 'est ajouté'} dans l’onglet ${tab} (à télécharger)`, 6000);
+    scanUpdates(false); return;
+  }
+  $(`fiche-${id}`).innerHTML = '';
+  try { r = await api('/api/updates/upgrade', {kind: 'gen', id: r.id, old: g.ref.key, label: `${g.ref.name} → ${entry.name}`}); }
+  catch (e) { toast(e.message, 8000); return; }
+  watchJob(r.job.id, `upd-job-m-${id}`, () => { G.models = {}; scanUpdates(false); });
 }
 
 // ------------------------------------------------------------------ choix validés
@@ -155,7 +199,7 @@ async function loadUserChoices() {
     ...u.gen.map(e => row(e.name, `${e.repo || ''} · ${e.replaces ? 'remplace ' + e.replaces : 'ajouté'} · ${e.added}`, 'gen', e.id)),
     ...u.ignored.map(r => row(r, 'ignoré', 'ignored', r)),
   ];
-  $('upd-user').innerHTML = items.length ? '<p class="muted">« annuler » remet l’ancien modèle au catalogue (rien n’est supprimé du disque).</p>' + items.join('') : '<p class="muted">Aucun pour l’instant.</p>';
+  $('upd-user').innerHTML = items.length ? '<p class="muted">« annuler » remet l’ancien modèle au catalogue (à retélécharger si ses fichiers ont été supprimés).</p>' + items.join('') : '<p class="muted">Aucun pour l’instant.</p>';
 }
 async function revertChoice(kind, key) {
   if (kind !== 'ignored' && !confirm('Annuler ce remplacement ? L’ancien modèle revient au catalogue.')) return;
