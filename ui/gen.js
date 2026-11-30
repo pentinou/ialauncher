@@ -93,12 +93,17 @@ function renderServiceLine(kind) {
   const box = $('gsvc-' + kind); if (!box || !G.status) return;
   const s = kind === 'music' ? G.status.music.service : G.status.sd.service;
   const lbl = {stopped: 'aucun modèle chargé', starting: 'chargement en cours…', ready: 'modèle chargé en mémoire', error: 'erreur'}[s.state];
+  // la ligne est redessinée à chaque rafraîchissement : garder le journal ouvert et sa position de défilement
+  const lg = box.querySelector('details.log pre'), open = !!box.querySelector('details.log[open]');
+  const atEnd = !lg || lg.scrollHeight - lg.scrollTop - lg.clientHeight < 8, top = lg ? lg.scrollTop : 0;
   box.innerHTML = `<div class="row-inline"><span class="pill ${s.state === 'ready' ? 'ok' : s.state === 'error' ? 'err' : s.state === 'starting' ? 'busy' : ''}">${kind === 'music' ? 'ACE-Step' : 'sd-server'} : ${lbl}</span>
     ${s.state !== 'stopped' && s.info && s.info.model ? `<span class="mono">${esc(s.info.model)}</span>` : ''}
     ${s.state !== 'stopped' ? `<button class="btn small" onclick="stopService('${kind === 'music' ? 'music' : 'sd'}')" title="décharge le modèle et libère la VRAM">libérer la carte graphique</button>` : ''}
     <span class="muted">Un seul gros modèle tient sur la carte : lancer une génération arrête le serveur de texte et l'autre générateur.</span></div>
     ${s.state === 'error' ? `<div class="warn-item error">${esc(s.error)}</div>` : ''}
-    ${s.log && s.log.length > 1 ? `<details class="log"><summary>Journal de ${kind === 'music' ? 'ACE-Step' : 'sd-server'}</summary><pre>${esc(s.log.join('\n'))}</pre></details>` : ''}`;
+    ${s.log && s.log.length > 1 ? `<details class="log" ${open ? 'open' : ''}><summary>Journal de ${kind === 'music' ? 'ACE-Step' : 'sd-server'}</summary><pre>${esc(s.log.join('\n'))}</pre></details>` : ''}`;
+  const lg2 = box.querySelector('details.log pre');
+  if (lg2) lg2.scrollTop = atEnd ? lg2.scrollHeight : top;
 }
 async function stopService(svc) { await api('/api/gen/stop', {service: svc}); refreshGenStatus(); }
 
