@@ -27,7 +27,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import quote
 
-from . import paths, download, catalog, gen_catalog, engine, sdcpp, music, models, youtube
+from . import paths, download, catalog, gen_catalog, engine, flyx, sdcpp, music, models, youtube
 
 HF = "https://huggingface.co"
 SD_RAW = "https://raw.githubusercontent.com/leejet/stable-diffusion.cpp"
@@ -263,8 +263,23 @@ def _check_whisper():
     return it
 
 
+def _check_flyx():
+    it = {"id": "flyx", "name": "FLYX (expérimental)", "role": "texte : second moteur", "installed": "", "latest": "",
+          "update": False, "replace": True}
+    v = flyx.version()
+    if not flyx.bin_path():
+        it["note"] = "non installé : section Moteur de l'onglet Texte"
+        return it
+    latest = flyx.latest()["tag_name"]
+    it.update(installed=v or "?", latest=latest, update=v != latest, action={"url": "/api/flyx/install", "body": {}},
+              long="téléchargement (~55 Mo)",
+              note="Projet jeune (premières versions fin 2026) : nouvelles architectures et options possibles à chaque "
+                   "version, voir github.com/enwove/flyx/releases.")
+    return it
+
+
 def engines():
-    names = {_check_cuda: "CUDA Toolkit", _check_llama: "llama.cpp", _check_sd: "stable-diffusion.cpp",
+    names = {_check_cuda: "CUDA Toolkit", _check_llama: "llama.cpp", _check_flyx: "FLYX", _check_sd: "stable-diffusion.cpp",
              _check_ace: "ACE-Step", _check_ytdlp: "yt-dlp + Deno", _check_whisper: "whisper.cpp"}
 
     def safe(fn):
@@ -272,7 +287,7 @@ def engines():
             return fn()
         except Exception as e:  # noqa: BLE001 — hors ligne, GitHub limité…
             return {"id": fn.__name__, "name": names[fn], "error": str(e)[:200]}
-    with ThreadPoolExecutor(6) as ex:
+    with ThreadPoolExecutor(7) as ex:
         return list(ex.map(safe, list(names)))
 
 # ---------------------------------------------------------------- noms de modèles

@@ -54,6 +54,9 @@ def estimate(p, cfg, hw, draft_profile=None):
     swa_full = bool(cfg.get("swa_full"))
     cache_ram = _int(cfg.get("cache_ram"), 8192)
     spec = cfg.get("spec_type", "none") or "none"
+    # MTP intégré au fichier (pas de modèle brouillon à part)
+    mtp = spec == "draft-mtp" and not cfg.get("draft_model") and p.get("n_mtp", 0) > 0
+    n_draft = max(1, _int(cfg.get("spec_n_max"), 3))
 
     warnings = []
     vram = {"weights": 0, "experts": 0, "kv": 0, "compute": 0, "overhead": 0, "mmproj": 0, "draft": 0}
@@ -66,8 +69,19 @@ def estimate(p, cfg, hw, draft_profile=None):
     swa_tokens = ctx
     if p["sliding_window"] and not swa_full:
         swa_tokens = min(ctx, (p["sliding_window"] + ubatch + 255) // 256 * 256)
+    # FLYX (moteur expérimental, flyx.py) : tous les poids sur le GPU, une session ; K/V en
+    # fp8 + copie 2 bits « strata » (≈ 1,25 octet par élément) ou en 16 bits (+ la copie) ;
+    # son MTP garde un état récurrent de plus. Calibré sur Qwen 3.8 27B (journal de FLYX 0.2.2).
+    flyx = cfg.get("engine") == "flyx"
+    if flyx:
+        ngl = n_layer + 1 if has_gpu else 0
+        gpu_start, n_par, n_cpu_moe, n_cpu_ffn, kv_offload = 0, 1, 0, 0, True
+        mtp, n_draft = bool(cfg.get("flyx_spec", True)) and p.get("n_mtp", 0) > 0, 1
+        bk = bv = 2.25 if cfg.get("flyx_kv") == "16" else 1.25
     n_gpu_layers = 0
     for L in p["layers"]:
+        if L.get("mtp") and not mtp:
+            continue   # couche MTP non chargée sans --spec-type draft-mtp
         i = L["i"]
         on_gpu = has_gpu and i >= gpu_start
         exp = L["expert_bytes"] if i < n_cpu_moe else 0
@@ -89,18 +103,22 @@ def estimate(p, cfg, hw, draft_profile=None):
                 toks *= n_par  # une fenêtre par conversation
             kv = toks * (L["k_elems"] * bk + L["v_elems"] * bv)
         elif L["kind"] == "recurrent":
-            kv = L["rec_state"] * n_par
+            # avec le MTP, un état par jeton deviné en plus (mesuré : ×2, ×4, ×6 pour 1, 3, 5)
+            kv = L["rec_state"] * n_par * (n_draft + 1 if mtp else 1)
         else:
             kv = 0
         if on_gpu and kv_offload:
             vram["kv"] += kv
         else:
             ram["kv"] += kv
-    ram["weights"] += p["token_embd"] + p["other"]
-    if has_gpu and ngl > n_layer:
-        vram["weights"] += p["output"]
+    if flyx and has_gpu:
+        vram["weights"] += p["token_embd"] + p["other"] + p["output"]
     else:
-        ram["weights"] += p["output"]
+        ram["weights"] += p["token_embd"] + p["other"]
+        if has_gpu and ngl > n_layer:
+            vram["weights"] += p["output"]
+        else:
+            ram["weights"] += p["output"]
     # per_layer_token_embd (gemma « E ») : > 4 Gio et mmap → lu à la demande sur le SSD
     if p["per_layer_embd"]:
         if mmap and p["per_layer_embd"] > 4 * GiB and cfg.get("lazy_mode", "auto") != "off":
@@ -109,7 +127,7 @@ def estimate(p, cfg, hw, draft_profile=None):
             ram["weights"] += p["per_layer_embd"]
     # projecteur multimodal
     mm = p["mmproj_bytes"] + _int(cfg.get("mmproj_size"))
-    if mm:
+    if mm and not flyx:   # FLYX lit l'encodeur vision depuis le disque à la demande (0 VRAM)
         if has_gpu and cfg.get("mmproj_offload", True):
             vram["mmproj"] = mm
         else:
@@ -133,6 +151,9 @@ def estimate(p, cfg, hw, draft_profile=None):
         vram["overhead"] = OVERHEAD.get(gpus[0]["vendor"], OVERHEAD["other"]) * len(gpus)
     else:
         ram["compute"] = compute
+    if flyx:   # espace de travail des noyaux (0,65-0,70 Go annoncés), rien côté CPU
+        vram["compute"] = 700 * 10 ** 6 if has_gpu else 0
+        ram["compute"] = ram["output"] = 0
     if cache_ram > 0:
         ram["cache"] = cache_ram * MiB
     elif cache_ram < 0:
@@ -141,6 +162,8 @@ def estimate(p, cfg, hw, draft_profile=None):
         ram["ngram"] = 64 * MiB
 
     # ---- modèle brouillon (décodage spéculatif)
+    if mtp and not flyx:   # tampon de calcul du contexte brouillon (≈ 130 Mio mesurés sur Qwen 3.8 27B, 32k-64k)
+        (vram if has_gpu and ngl > 0 else ram)["draft"] += 132 * MiB
     if spec.startswith("draft") and draft_profile:
         d = draft_profile
         dk = prof.kv_bytes_per_token(d, cfg.get("draft_type_k", "f16"), cfg.get("draft_type_v", "f16")) * ctx

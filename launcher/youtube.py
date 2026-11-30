@@ -203,6 +203,35 @@ def _ytdlp(args, timeout=120):
     return r.stdout
 
 
+def mp3_dir():
+    d = paths.home() / "youtube" / "mp3"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def mp3(job, url):
+    """Son d'une vidéo (ou d'un titre YouTube Music) en MP3, avec titre, artiste et pochette."""
+    if not ffmpeg_bin():
+        _install_ffmpeg(job)
+    job.set(0.1, "téléchargement et conversion en MP3…")
+    out = _ytdlp(["-x", "--audio-format", "mp3", "--audio-quality", "0", "--embed-metadata", "--embed-thumbnail",
+                  "--ffmpeg-location", ffmpeg_bin(), "--trim-filenames", "120",
+                  "-o", str(mp3_dir() / "%(title)s.%(ext)s"), "--print", "after_move:filepath", url], timeout=1800)
+    f = Path(out.strip().splitlines()[-1])
+    return {"name": f.name, "size": f.stat().st_size}
+
+
+def mp3_list():
+    return [{"name": f.name, "size": f.stat().st_size, "at": int(f.stat().st_mtime)}
+            for f in sorted(mp3_dir().glob("*.mp3"), key=lambda f: f.stat().st_mtime, reverse=True)]
+
+
+def mp3_file(name):
+    """Chemin d'un MP3 du dossier, ou None (nom inconnu ou qui sortirait du dossier)."""
+    f = mp3_dir() / Path(name).name
+    return f if Path(name).name == name and f.suffix == ".mp3" and f.is_file() else None
+
+
 def _original_lang(info):
     """Langue parlée dans la vidéo. Vidéo doublée automatiquement par YouTube :
     `language` est celle du doublage ; la piste audio d'origine est marquée

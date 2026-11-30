@@ -188,8 +188,11 @@ def models_dir_bytes():
 
 # ---------------------------------------------------------------- profils (cache)
 
+PROFILE_VERSION = 2   # à augmenter quand profile.build change : les profils en cache sont recalculés
+
+
 def _cache_key(path_or_url, size):
-    return hashlib.sha1(f"{path_or_url}|{size}".encode()).hexdigest()
+    return hashlib.sha1(f"{path_or_url}|{size}|v{PROFILE_VERSION}".encode()).hexdigest()
 
 
 def profile_local(path):

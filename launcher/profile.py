@@ -146,6 +146,12 @@ def build(header, source_name=""):
         elif kind == "recurrent":
             n_rec += 1
 
+    # Couches MTP (« nextn ») en fin de modèle : llama.cpp ne les charge que pour le
+    # décodage spéculatif --spec-type draft-mtp
+    n_mtp = int(k("nextn_predict_layers", 0) or 0)
+    for L in layers[n_layer - n_mtp:] if n_mtp else []:
+        L["mtp"] = True
+
     weights = sum(L["bytes"] for L in layers) + token_embd + output + per_layer_embd + other
     n_params = meta.get("general.parameter_count") or 0
     return {
@@ -157,7 +163,7 @@ def build(header, source_name=""):
         "n_ctx_train": int(k("context_length", 0) or 0),
         "n_expert": n_expert, "n_expert_used": n_expert_used, "is_moe": n_expert > 1,
         "expert_bytes": sum(L["expert_bytes"] for L in layers),
-        "sliding_window": swa, "n_attn": n_attn, "n_swa": n_swa, "n_rec": n_rec,
+        "sliding_window": swa, "n_attn": n_attn, "n_swa": n_swa, "n_rec": n_rec, "n_mtp": n_mtp,
         "token_embd": token_embd, "output": output, "per_layer_embd": per_layer_embd, "other": other,
         "layers": layers,
         "vision": bool(k("vision.block_count")) or mmproj > 0,
@@ -174,4 +180,4 @@ def build(header, source_name=""):
 
 def kv_bytes_per_token(profile, type_k="f16", type_v="f16"):
     bk, bv = KV_BYTES.get(type_k, 2.0), KV_BYTES.get(type_v, 2.0)
-    return sum(L["k_elems"] * bk + L["v_elems"] * bv for L in profile["layers"] if L["kind"] == "attn")
+    return sum(L["k_elems"] * bk + L["v_elems"] * bv for L in profile["layers"] if L["kind"] == "attn" and not L.get("mtp"))

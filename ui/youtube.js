@@ -23,6 +23,14 @@ async function loadYoutube() {
       <div id="yt-llm" class="small"></div>
       <div id="yt-job"></div></section>
       <section class="card hidden" id="yt-result"></section>
+      <section class="card"><h1>Musique en MP3</h1>
+        <p class="lead">Collez l'adresse d'une vidéo ou d'un titre YouTube Music : le launcher en garde le son en MP3 (titre, artiste et pochette inclus), à enregistrer sur le téléphone pour l'écouter hors ligne.</p>
+        <div class="row-inline">
+          <input id="yt-mp3-url" placeholder="https://www.youtube.com/watch?v=…" size="50" onkeydown="if(event.key==='Enter')ytMp3()">
+          <button class="btn primary" id="yt-mp3-go" onclick="ytMp3()">MP3</button>
+        </div>
+        <div id="yt-mp3-job"></div>
+        <div id="yt-mp3-list"></div></section>
       <section class="card"><h1>Déjà résumées <span class="muted small" id="yt-count"></span></h1>
         <div class="row-inline small"><span class="muted">Faire le ménage :</span>
           <select id="yt-clean"><option value="7">résumés de plus de 7 jours</option><option value="30">résumés de plus de 30 jours</option><option value="0">tous les résumés</option></select>
@@ -36,6 +44,10 @@ async function loadYoutube() {
     (await api('/api/jobs')).filter(x => x.kind === 'youtube' && x.state === 'running' && x.label.startsWith('Résumé'))
       .sort((a, b) => a.seq - b.seq).forEach(j => ytWatch(j.id));
   } catch (e) { /* pas de suivi à reprendre */ }
+  try {
+    (await api('/api/jobs')).filter(x => x.kind === 'youtube-mp3' && x.state === 'running').forEach(j => ytMp3Watch(j.id));
+  } catch (e) { /* rien à reprendre */ }
+  ytMp3List();
   const last = LS.get('yt.last', '');
   if (last && !Y.item) ytOpen(last);
 }
@@ -232,4 +244,48 @@ async function ytAsk() {
   }
   Y.asking = false; $('yt-send').disabled = false;
   c.scrollTop = c.scrollHeight;
+}
+
+// ---------------------------------------------------------------- musique en MP3
+
+async function ytMp3() {
+  const url = $('yt-mp3-url').value.trim();
+  if (!url) return;
+  $('yt-mp3-go').disabled = true;
+  try {
+    const d = await api('/api/youtube/mp3', {url});
+    $('yt-mp3-url').value = '';
+    ytMp3Watch(d.job.id);
+  } catch (e) { toast(e.message, 8000); } finally { $('yt-mp3-go').disabled = false; }
+}
+
+function ytMp3Watch(id) {
+  const box = 'yt-mp3-job-' + id;
+  if ($(box)) return;
+  $('yt-mp3-job').insertAdjacentHTML('beforeend', `<div id="${box}"></div>`);
+  watchJob(id, box, (j) => {
+    if (j.state !== 'done') return;
+    $(box).remove();
+    ytMp3List(j.result.name);
+    const a = document.createElement('a');   // enregistrement direct ; sinon, le lien de la liste
+    a.href = ytMp3Href(j.result.name); a.download = j.result.name;
+    document.body.appendChild(a); a.click(); a.remove();
+  });
+}
+
+const ytMp3Href = (name) => '/api/youtube/mp3/file?name=' + encodeURIComponent(name);
+
+async function ytMp3List(fresh) {
+  let d; try { d = await api('/api/youtube/mp3'); } catch (e) { return; }
+  $('yt-mp3-list').innerHTML = d.files.length ? '<ul class="yt-mp3">' + d.files.map(f => `<li class="${f.name === fresh ? 'on' : ''}">
+      <a class="btn small" href="${ytMp3Href(f.name)}" download="${esc(f.name)}" title="enregistrer sur cet appareil">⬇</a>
+      <span>${esc(f.name.replace(/\.mp3$/, ''))}</span> <span class="muted small">${fmtB(f.size)}</span>
+      <button class="link" title="supprimer ce MP3 du launcher" onclick="ytMp3Delete(this.dataset.n)" data-n="${esc(f.name)}">✕</button></li>`).join('') + '</ul>'
+    : '';
+}
+
+async function ytMp3Delete(name) {
+  if (!confirm(`Supprimer « ${name} » du launcher ?`)) return;
+  try { await api('/api/youtube/mp3/delete', {name}); } catch (e) { toast(e.message); }
+  ytMp3List();
 }
