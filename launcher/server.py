@@ -13,7 +13,7 @@ import json
 import socket
 from pathlib import Path
 
-from . import engine, journal, paths, hardware
+from . import engine, flyx, journal, paths, hardware
 
 MiB = 1024 ** 2
 
@@ -151,6 +151,7 @@ class Server:
         self.port_note = ""
         self.alias = ""
         self.vision = False        # lancé avec un projecteur mmproj (le modèle lit les images)
+        self.flyx = False          # moteur FLYX (expérimental) au lieu de llama-server
         self.baseline = None       # VRAM/RAM libres juste avant le lancement (pour estimer sans se compter soi-même)
         self.lock = threading.Lock()
 
@@ -159,9 +160,10 @@ class Server:
         with self.lock:
             if self.proc and self.proc.poll() is None:
                 raise RuntimeError("un serveur tourne déjà — arrêtez-le d'abord")
-            bin_path = engine.current_bin()
+            self.flyx = cfg.get("engine") == "flyx"
+            bin_path = str(flyx.bin_path() or "") if self.flyx else engine.current_bin()
             if not bin_path:
-                raise RuntimeError("aucun moteur llama-server installé")
+                raise RuntimeError("FLYX n'est pas installé (section Moteur)" if self.flyx else "aucun moteur llama-server installé")
             self.baseline = hardware.live()
             cfg = dict(cfg)
             wanted = int(cfg.get("port", 8080))
@@ -170,8 +172,11 @@ class Server:
             self.alias = model_alias(model)
             mm = mmproj or model.get("mmproj") or None
             self.vision = bool(mm)
-            args = build_args(cfg, model["path"], mm, alias=self.alias)
-            args += ["-lv", "4", "--log-timestamps"]
+            if self.flyx:
+                args = flyx.build_args(cfg, model["path"], mm, alias=self.alias)
+            else:
+                args = build_args(cfg, model["path"], mm, alias=self.alias)
+                args += ["-lv", "4", "--log-timestamps"]
             self.cmd = command_line(bin_path, args)
             self.log = ["$ " + self.cmd]
             self.mem, self.offloaded, self.projected = {}, None, None
@@ -184,7 +189,7 @@ class Server:
             logf = journal.open_service_log("llama-server")
             self.proc = subprocess.Popen([bin_path, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                          text=True, encoding="utf-8", errors="replace",
-                                         env=engine.env_for(bin_path), cwd=str(paths.home()), **kw)
+                                         env=None if self.flyx else engine.env_for(bin_path), cwd=str(paths.home()), **kw)
             try:
                 _pidfile().write_text(str(self.proc.pid))
             except OSError:
@@ -208,6 +213,9 @@ class Server:
                     self.error = self._guess_error()
 
     def _parse(self, line):
+        if self.flyx:
+            self.mem = flyx.parse_memory(line) or self.mem
+            return
         for key, rx in RE_MEM:
             m = rx.search(line)
             if m:
@@ -267,7 +275,7 @@ class Server:
                 "uptime": time.time() - self.started if alive else 0,
                 "mem": self.mem, "offloaded": self.offloaded, "projected": self.projected,
                 "rss": rss, "log": self.log[-120:], "port_note": self.port_note, "alias": self.alias,
-                "vision": self.vision}
+                "vision": self.vision, "engine": "flyx" if self.flyx else "llama"}
 
     def base_url(self):
         return f"http://{self.cfg.get('host', '127.0.0.1')}:{self.cfg.get('port', 8080)}" if self.cfg else ""
@@ -291,7 +299,7 @@ def kill_orphan():
             subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True)
             return pid
         cmd = open(f"/proc/{pid}/cmdline", "rb").read().decode("utf-8", "replace")
-        if "llama-server" in cmd:
+        if "llama-server" in cmd or "flyx" in cmd:
             import signal
             import os
             os.kill(pid, signal.SIGTERM)

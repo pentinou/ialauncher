@@ -67,6 +67,7 @@ async function liveTick() {
 // ------------------------------------------------------------------ moteur
 async function refreshEngine() {
   S.engine = await api('/api/engine');
+  try { S.flyx = await api('/api/flyx'); } catch (e) { S.flyx = null; }
   renderEngine();
 }
 function renderEngine() {
@@ -94,8 +95,17 @@ function renderEngine() {
   }
   if (e.installed) h += '</div>';
   h += '<div id="engine-job"></div>';
+  const f = S.flyx;
+  if (f && f.platform_ok) h += `<div class="plan" style="margin-top:10px"><div><b>FLYX</b> <span class="badge warn">expérimental</span> ${f.installed ? `<span class="badge ok">installé</span> <span class="mono small">${esc(f.version)}</span>` : ''}<br>
+      <span class="muted small">Second moteur, au choix dans les réglages pour les modèles Qwen 3, 3.5/3.8 et Inkling-2 qui tiennent entièrement en VRAM (carte NVIDIA). Génération plus rapide grâce à son décodage spéculatif sans perte (×1,2 à ×2 face à llama.cpp avec MTP sur Qwen 3.8 27B), mais lecture des longs prompts ≈ 35 % plus lente, et aucun déport en RAM.</span></div>
+      <div>${f.installed ? '' : '<button class="btn" onclick="installFlyx()">Installer (~55 Mo)</button>'}</div></div><div id="flyx-job"></div>`;
   $('engine').innerHTML = h;
 }
+async function installFlyx() {
+  try { const r = await api('/api/flyx/install', {}); watchJob(r.job.id, 'flyx-job', async () => { await refreshEngine(); renderSettings(); }); }
+  catch (e) { toast('Erreur : ' + e.message); }
+}
+const flyxOk = () => S.flyx && S.flyx.installed && S.profile && S.flyx.archs.includes(S.profile.arch) && S.hw && S.hw.gpus.some(g => g.vendor === 'nvidia');
 function toggle(id) { $(id).classList.toggle('hidden'); }
 async function installEngine(method, variant, label) {
   if (!confirm(`Installer le moteur « ${label} » ?\n${method === 'build' ? 'Compilation locale : 5 à 15 minutes selon le processeur.' : 'Téléchargement de quelques dizaines à centaines de Mo.'}`)) return;
@@ -389,7 +399,7 @@ const HELP = {
   kv_offload: `Garder le cache KV sur le GPU (défaut). Le mettre en RAM libère de la VRAM pour les poids, mais l’attention doit alors lire tout le contexte depuis la RAM à chaque jeton : très lent. À réserver aux cas désespérés.`,
   cache_reuse: `<b>Ce que c’est.</b> Quand un nouveau prompt partage un long début avec le précédent mais diffère ensuite (un agent qui résume ou retire un message), llama-server peut décaler et recycler des blocs du cache KV au lieu de tout recalculer.<br><b>Conseil.</b> 256 pour les agents de code ; 0 pour du chat simple (le préfixe commun est déjà réutilisé sans ce réglage).`,
   cache_ram: `<b>Ce que c’est.</b> llama-server garde en RAM les caches KV des conversations récentes (jusqu’à ce plafond) pour reprendre une conversation sans recalculer tout son prompt.<br><b>Effet.</b> Grossit à l’usage jusqu’au plafond (zone hachurée de la jauge RAM). 0 = désactivé.`,
-  spec_type: `<b>Ce que c’est.</b> Le décodage spéculatif devine plusieurs jetons d’avance puis les fait vérifier en un seul passage du gros modèle : la sortie est strictement identique, mais plus rapide quand les devinettes tombent juste.<br><b>n-grammes</b> (rien à installer) : reprend des suites déjà vues dans le contexte — efficace pour du code, des reformulations, des réponses qui recopient l’entrée ; coût mémoire négligeable (quelques Mo en RAM). <i>ngram-mod</i> est le plus polyvalent.<br><b>Modèle brouillon</b> (draft-simple) : un petit modèle de la même famille propose les jetons — prend de la VRAM (ses poids + son propre cache KV).<br><b>MTP / EAGLE-3 / dFlash / dSpark</b> : têtes de prédiction spécialisées, seulement si le modèle (ou un fichier compagnon) en a.`,
+  spec_type: `<b>Ce que c’est.</b> Le décodage spéculatif devine plusieurs jetons d’avance puis les fait vérifier en un seul passage du gros modèle : plus rapide quand les devinettes tombent juste. La sortie est en principe celle du modèle seul ; avec llama.cpp, elle peut différer de quelques mots (calcul par lots).<br><b>n-grammes</b> (rien à installer) : reprend des suites déjà vues dans le contexte — efficace pour du code, des reformulations, des réponses qui recopient l’entrée ; coût mémoire négligeable (quelques Mo en RAM). <i>ngram-mod</i> est le plus polyvalent.<br><b>Modèle brouillon</b> (draft-simple) : un petit modèle de la même famille propose les jetons — prend de la VRAM (ses poids + son propre cache KV).<br><b>MTP / EAGLE-3 / dFlash / dSpark</b> : têtes de prédiction spécialisées, seulement si le modèle (ou un fichier compagnon) en a. MTP intégré au fichier (Qwen 3.5/3.8) : laissez « tête MTP du modèle », 3 jetons devinés (≈ 1 Gio de VRAM, génération ×1,6 à ×2,3 mesurée sur Qwen 3.8 27B).`,
   spec_n_max: `Jetons devinés par étape. Plus haut = plus de gain si les devinettes sont bonnes, plus de temps perdu sinon. 16 pour les n-grammes, 3-8 pour un modèle brouillon.`,
   reasoning: `<b>Ce que c’est.</b> Les modèles « pensants » écrivent un raisonnement avant la réponse.<br><b>Effet.</b> Meilleure qualité sur les problèmes difficiles, mais beaucoup de jetons (temps + contexte). off = interdit ; auto = selon le modèle.`,
   reasoning_budget: `Plafond de jetons de réflexion (−1 = illimité). Utile pour borner le temps de réponse d’un modèle bavard.`,
@@ -398,6 +408,9 @@ const HELP = {
   fit: `Laisser llama.cpp ajuster automatiquement ce que vous n’avez PAS fixé pour tenir dans la mémoire (--fit). Le launcher fixe déjà les réglages importants ; ce filet ne concerne que les options restées par défaut.`,
   port: `Port HTTP de llama-server (API OpenAI sur /v1, interface web incluse). S’il est occupé, le launcher prend le suivant.`,
   extra_args: `Options supplémentaires passées telles quelles à llama-server (voir <code>llama-server --help</code>). Ex. <code>--temp 0.7 --top-p 0.9</code>.`,
+  engine: `<b>llama.cpp</b> : le moteur de référence, tous les réglages ci-dessous, déport en RAM possible.<br><b>FLYX</b> (expérimental) : tous les poids sur le GPU, une conversation à la fois ; il choisit seul son décodage spéculatif (MTP, reprise de suites du contexte), sans perte : la sortie est celle du modèle seul. Mesuré sur Qwen 3.8 27B (RTX 3090) : génération ×1,2 (prose) à ×2 (modification de code) face à llama.cpp avec MTP, lecture des longs prompts ≈ 35 % plus lente. Les résumés YouTube et podcasts relancent llama.cpp.`,
+  flyx_kv: `<b>auto</b> : fp8 sauf s’il reste 32 Gio de VRAM après les poids. <b>fp8</b> : moitié moins de mémoire et de lectures que 16 bits, écart minime (mesuré par FLYX). FLYX garde en plus une copie 2 bits du contexte pour les très longs prompts.`,
+  flyx_spec: `Décodage spéculatif de FLYX (MTP du modèle, brouillons par blocs, reprise de suites du contexte), choisi à chaque tour. Sans perte. À désactiver seulement pour comparer.`,
   devices: `Cartes utilisées. Avec plusieurs cartes, llama.cpp répartit les couches proportionnellement à leur VRAM (ou selon --tensor-split, ex. « 3,1 »).`,
 };
 const KV_COMBOS = [['f16', 'f16', 'f16 / f16 — précision d’origine'], ['q8_0', 'q8_0', 'q8_0 / q8_0 — −47 %, perte imperceptible'], ['q8_0', 'q4_0', 'q8_0 / q4_0 — −60 %'], ['q5_1', 'q5_1', 'q5_1 / q5_1 — −62 %'], ['q4_0', 'q4_0', 'q4_0 / q4_0 — −72 %, perte visible']];
@@ -414,6 +427,20 @@ function renderSettings() {
   const nglAll = c.ngl === 'all' || c.ngl === -1;
   const kvpt = kvPerToken(c.type_k, c.type_v);
   let h = '<div class="group"><h3>Essentiels</h3>';
+  const engOk = flyxOk();
+  if (engOk || c.engine === 'flyx') h += row('engine', 'Moteur', 'llama.cpp ou FLYX', sel('engine', [['llama', 'llama.cpp'], ['flyx', 'FLYX (expérimental)']]),
+    c.engine === 'flyx' && !engOk ? '<span class="warn">FLYX ne peut pas charger ce modèle</span>' : '');
+  if (c.engine === 'flyx') {
+    h += row('ctx', 'Contexte', '--ctx · jetons', `<input type="range" min="0" max="${CTX_STEPS.length - 1}" value="${nearestStep(c.ctx)}" oninput="setCfg('ctx', ${JSON.stringify(CTX_STEPS)}[+this.value])" style="width:220px"> ${num('ctx', 512, 2097152, 512)}`,
+      `${fmtN(c.ctx)} jetons${S.est && S.est.vram.length ? ' ≈ ' + fmtG(S.est.vram[0].segments.kv) + ' de session' : ''}${p && c.ctx > p.n_ctx_train ? ' ⚠ > entraînement' : ''}`);
+    h += row('flyx_kv', 'Cache KV', '--kv', sel('flyx_kv', [['auto', 'auto (fp8 sur une carte de 24 Gio)'], ['fp8', 'fp8'], ['16', '16 bits']]));
+    h += row('flyx_spec', 'Décodage spéculatif', '--no-spec si décoché', sw('flyx_spec', 'activé (MTP et autres brouillons, sans perte)'));
+    h += row('cache_ram', 'Cache des conversations en RAM', '--host-cache · Mio', num('cache_ram', 0, 262144, 1024), fmtG(c.cache_ram * MiB) + ' max');
+    h += row('port', 'Port', '--port', num('port', 1024, 65535));
+    h += '</div>';
+    $('settings').innerHTML = h;
+    return;
+  }
   h += row('ngl', 'Couches sur le GPU', `-ngl · ${nl} couches + sortie`,
     hasGpu ? `<input type="range" min="0" max="${nl + 1}" value="${nglAll ? nl + 1 : c.ngl}" oninput="setCfg('ngl', +this.value === ${nl + 1} ? 'all' : +this.value)" style="width:220px"> <label class="switch"><input type="checkbox" ${nglAll ? 'checked' : ''} onchange="setCfg('ngl', this.checked ? 'all' : ${nl})"> tout</label>` : '<span class="muted">pas de GPU : 0</span>',
     nglAll ? `tout (${nl} + sortie)` : `${c.ngl} / ${nl}` + (S.est ? ` · ${fmtG(S.est.vram.length ? S.est.vram[0].segments.weights : 0)} en VRAM` : ''));
@@ -437,7 +464,7 @@ function renderSettings() {
   h += row('kv_offload', 'Cache KV sur le GPU', '--no-kv-offload si décoché', sw('kv_offload', 'sur le GPU'));
   const draftList = S.models.filter(m => m.draft || /draft|eagle|mtp|dflash|dspark|0\.[5-8]b|1\.[0-9]b/i.test(m.name));
   const specOpts = [['none', 'aucun'], ['ngram-mod', 'n-grammes (mod) — polyvalent'], ['ngram-simple', 'n-grammes (simple)'], ['ngram-map-k', 'n-grammes (map-k)'], ['ngram-map-k4v', 'n-grammes (map-k4v)'], ['ngram-cache', 'n-grammes (cache)'], ['draft-simple', 'modèle brouillon'], ['draft-mtp', 'MTP (intégré)'], ['draft-eagle3', 'EAGLE-3'], ['draft-dflash', 'dFlash'], ['draft-dspark', 'dSpark']];
-  h += row('spec_type', 'Décodage spéculatif', '--spec-type', sel('spec_type', specOpts) + (String(c.spec_type).startsWith('draft') ? ` <select onchange="setCfg('draft_model', this.value)"><option value="">— fichier brouillon —</option>${draftList.map(m => `<option value="${esc(m.path)}" ${c.draft_model === m.path ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select>` : ''),
+  h += row('spec_type', 'Décodage spéculatif', '--spec-type', sel('spec_type', specOpts) + (String(c.spec_type).startsWith('draft') ? ` <select onchange="setCfg('draft_model', this.value)"><option value="">${c.spec_type === 'draft-mtp' && S.profile && S.profile.n_mtp ? '— tête MTP du modèle —' : '— fichier brouillon —'}</option>${draftList.map(m => `<option value="${esc(m.path)}" ${c.draft_model === m.path ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select>` : ''),
     S.est ? (S.est.ram.segments.ngram ? fmtB(S.est.ram.segments.ngram) + ' RAM' : (S.est.vram.length && S.est.vram[0].segments.draft ? fmtB(S.est.vram[0].segments.draft) + ' VRAM' : '')) : '');
   if (c.spec_type !== 'none') h += row('spec_n_max', 'Jetons devinés par étape', '--spec-draft-n-max', num('spec_n_max', 1, 64));
   h += row('reasoning', 'Raisonnement', '--reasoning', sel('reasoning', [['auto', 'auto (selon le modèle)'], ['on', 'on'], ['off', 'off']]) + ' budget ' + num('reasoning_budget', -1, 1000000, 256));
@@ -455,6 +482,7 @@ function toggleHelp(k) { S.helpOpen.has(k) ? S.helpOpen.delete(k) : S.helpOpen.a
 function setKv(v) { const [k, val] = v.split('|'); S.cfg.type_k = k; S.cfg.type_v = val; if (val !== 'f16' && S.cfg.flash_attn === 'off') { S.cfg.flash_attn = 'on'; toast('Flash-attention activée : nécessaire pour compresser V'); } onCfgChange(); }
 function setCfg(k, v) {
   if (k === 'n_cpu_moe') S.cfg.cpu_moe_all = false;
+  if (k === 'engine' && v === 'flyx') Object.assign(S.cfg, {flyx_kv: S.cfg.flyx_kv || 'auto', flyx_spec: S.cfg.flyx_spec !== false});
   if (k === 'ngl' && S.profile && +v >= S.profile.n_layer + 1) v = 'all';
   S.cfg[k] = v;
   if (k === 'ubatch' && S.cfg.batch < v) S.cfg.batch = v;
@@ -549,9 +577,11 @@ function renderMemory() {
   const res = e.resolved;
   const g0 = e.vram[0];
   let summary = '';
-  if (g0) summary += `${res.n_gpu_layers}/${res.n_layer} couches sur le GPU${res.n_cpu_moe ? `, experts de ${res.n_cpu_moe} couches en RAM` : ''} · cache KV ${(res.kv_per_token / 1024).toFixed(1).replace('.', ',')} Kio/jeton × ${fmtN(res.ctx)} · ${res.fa ? 'flash-attention' : 'sans flash-attention'} · ${g0.fits && !r.streamed ? '<b style="color:var(--ok)">ça tient</b>' : '<b style="color:var(--err)">ça ne tient pas</b>'}`;
+  const isFlyx = S.cfg && S.cfg.engine === 'flyx';
+  if (g0 && isFlyx) summary += `FLYX : tous les poids sur le GPU · session de ${fmtG(g0.segments.kv)} pour ${fmtN(res.ctx)} jetons (estimation calibrée sur Qwen 3.8 27B) · ${g0.fits ? '<b style="color:var(--ok)">ça tient</b>' : '<b style="color:var(--err)">ça ne tient pas : FLYX refusera de charger</b>'}`;
+  else if (g0) summary += `${res.n_gpu_layers}/${res.n_layer} couches sur le GPU${res.n_cpu_moe ? `, experts de ${res.n_cpu_moe} couches en RAM` : ''} · cache KV ${(res.kv_per_token / 1024).toFixed(1).replace('.', ',')} Kio/jeton × ${fmtN(res.ctx)} · ${res.fa ? 'flash-attention' : 'sans flash-attention'} · ${g0.fits && !r.streamed ? '<b style="color:var(--ok)">ça tient</b>' : '<b style="color:var(--err)">ça ne tient pas</b>'}`;
   else summary += `Exécution sur CPU : ${fmtG(r.weights_cpu)} de poids en RAM · ${r.streamed ? '<b style="color:var(--err)">RAM insuffisante</b>' : '<b style="color:var(--ok)">ça tient</b>'}`;
-  $('memory').innerHTML = `<div class="verdict">${summary} <button class="link small" onclick="runFit()">vérifier avec llama.cpp</button><span id="fit-out" class="small muted"></span></div>` + h;
+  $('memory').innerHTML = `<div class="verdict">${summary} ${isFlyx ? '' : '<button class="link small" onclick="runFit()">vérifier avec llama.cpp</button>'}<span id="fit-out" class="small muted"></span></div>` + h;
   $('warnings').innerHTML = e.warnings.map(w => `<div class="warn-item ${w.level}">${w.level === 'error' ? '⛔' : w.level === 'warn' ? '⚠' : w.level === 'tip' ? '💡' : 'ℹ'} ${esc(w.text)}</div>`).join('');
 }
 function decorate(segs, defs) {
@@ -581,7 +611,7 @@ async function recommendCfg(silent) {
     if (!silent) toast('Configuration proposée appliquée');
   } catch (e) { toast('Erreur : ' + e.message); }
 }
-function labelOf(k) { return {ngl: 'Couches GPU', ctx: 'Contexte', kv: 'Cache KV', flash_attn: 'Flash attention', n_cpu_moe: 'Experts en RAM', threads: 'Threads', cache_ram: 'Cache de prompts', cache_reuse: 'Réutilisation du cache', parallel: 'Parallélisme', model: 'Modèle', agent: 'Agent'}[k] || k; }
+function labelOf(k) { return {engine: 'Moteur', spec_type: 'Décodage spéculatif', ngl: 'Couches GPU', ctx: 'Contexte', kv: 'Cache KV', flash_attn: 'Flash attention', n_cpu_moe: 'Experts en RAM', threads: 'Threads', cache_ram: 'Cache de prompts', cache_reuse: 'Réutilisation du cache', parallel: 'Parallélisme', model: 'Modèle', agent: 'Agent'}[k] || k; }
 
 // ------------------------------------------------------------------ lancement
 const updateCmdline = debounce(async () => {
@@ -611,7 +641,7 @@ function renderServer() {
   $('server-state').innerHTML = s.state === 'error' ? `<span style="color:var(--err)">${esc(s.error)}</span>` : s.state === 'ready' ? `prêt depuis ${Math.round(s.uptime)} s${s.port_note ? ' · ' + esc(s.port_note) : ''}` : s.state === 'starting' ? 'chargement… (lecture du fichier, copie en VRAM)' : '';
   $('log').textContent = (s.log || []).join('\n');
   const links = $('server-links');
-  if (s.state === 'ready') { links.classList.remove('hidden'); links.innerHTML = `Interface web de llama.cpp : <a href="http://127.0.0.1:${s.port}" target="_blank">http://127.0.0.1:${s.port}</a> · API compatible OpenAI : <span class="mono">http://127.0.0.1:${s.port}/v1</span> (modèle : <span class="mono">${esc(s.model.name)}</span>)`; }
+  if (s.state === 'ready') { links.classList.remove('hidden'); links.innerHTML = `${s.engine === 'flyx' ? 'Tableau de bord de FLYX' : 'Interface web de llama.cpp'} : <a href="http://127.0.0.1:${s.port}" target="_blank">http://127.0.0.1:${s.port}</a> · API compatible OpenAI : <span class="mono">http://127.0.0.1:${s.port}/v1</span> (modèle : <span class="mono">${esc(s.model.name)}</span>)`; }
   else links.classList.add('hidden');
   renderActual(s);
   $('chat-send').disabled = s.state !== 'ready';
@@ -626,7 +656,7 @@ function renderActual(s) {
   const cpuOf = (o) => Object.entries(o || {}).filter(([d]) => /CPU|Host/.test(d)).reduce((a, [, v]) => a + v, 0);
   const e = S.est, g = e && e.vram[0] ? e.vram[0].segments : null, r = e ? e.ram.segments : null;
   const row = (l, pred, act) => `<tr><td>${l}</td><td>${pred != null ? fmtB(pred) : '—'}</td><td>${act != null ? act.toFixed(0) + ' Mio' : '—'}</td><td>${pred != null && act ? (100 * (act * MiB - pred) / pred).toFixed(0) + ' %' : ''}</td></tr>`;
-  let h = `<h3 class="small muted" style="margin:12px 0 4px">PRÉVU vs RÉEL (lu dans le journal de llama-server)</h3><table class="cmp"><tr><th></th><th>prévu</th><th>réel</th><th>écart</th></tr>`;
+  let h = `<h3 class="small muted" style="margin:12px 0 4px">PRÉVU vs RÉEL (lu dans le journal ${s.engine === 'flyx' ? 'de FLYX' : 'de llama-server'})</h3><table class="cmp"><tr><th></th><th>prévu</th><th>réel</th><th>écart</th></tr>`;
   h += row('Poids sur GPU', g ? g.weights + g.experts : null, gpuOf(s.mem.weights));
   h += row('Poids en RAM', r ? r.weights + r.experts + r.ffn : null, cpuOf(s.mem.weights));
   h += row('Cache KV + état récurrent (GPU)', g ? g.kv : null, gpuOf(s.mem.kv) + gpuOf(s.mem.rs));

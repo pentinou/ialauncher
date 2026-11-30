@@ -230,6 +230,8 @@ table.cmp th:first-child,table.cmp td:first-child{text-align:left}
 .mode{white-space:nowrap}.top{flex-wrap:wrap;gap:8px}
 #yt-model{max-width:min(100%,460px)}
 @media (max-width:600px){.yt-gal{grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px}}
+.yt-mp3{list-style:none;padding:0;margin:10px 0 0}.yt-mp3 li{display:flex;align-items:center;gap:8px;padding:6px 0;border-top:1px solid var(--line)}.yt-mp3 li>span:first-of-type{flex:1;min-width:0;overflow-wrap:anywhere}.yt-mp3 li.on>span:first-of-type{color:var(--acc);font-weight:600}
+#yt-url,#yt-mp3-url{flex:1 1 240px;min-width:0;max-width:100%}
 /* onglet Podcasts */
 .pc-feed{border:1px solid var(--line);border-radius:10px;margin:8px 0;background:var(--bg)}
 .pc-head{display:flex;align-items:center;gap:12px;padding:8px 10px;cursor:pointer}

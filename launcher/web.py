@@ -4,6 +4,7 @@ en flux (SSE) pour éviter tout souci de CORS."""
 import json
 import mimetypes
 import os
+import shutil
 import sys
 import threading
 import time
@@ -12,9 +13,9 @@ import urllib.request
 import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse, parse_qs, unquote
+from urllib.parse import urlparse, parse_qs, unquote, quote
 
-from . import (hardware, engine, jobs, journal, models, catalog, estimate, recommend, presets, paths, agents,
+from . import (hardware, engine, flyx, jobs, journal, models, catalog, estimate, recommend, presets, paths, agents,
                sdcpp, music, gen_catalog, services, storage, civitai, updates, youtube, podcast)
 from .server import SERVER
 
@@ -37,8 +38,11 @@ def activite():
     llm = 0
     if SERVER.state == "ready":
         try:
-            with urllib.request.urlopen(SERVER.base_url() + "/slots", timeout=3) as r:
-                llm = sum(1 for s in json.loads(r.read()) if s.get("is_processing"))
+            if SERVER.flyx:
+                llm = flyx.busy(SERVER.base_url())
+            else:
+                with urllib.request.urlopen(SERVER.base_url() + "/slots", timeout=3) as r:
+                    llm = sum(1 for s in json.loads(r.read()) if s.get("is_processing"))
         except Exception:   # /slots désactivé ou serveur occupé à démarrer : on ne bloque pas
             pass
     return {"derniere_requete": _ACTIVITE["derniere"], "derniere_utilisation": _ACTIVITE["usage"],
@@ -153,6 +157,10 @@ def _llm_for_youtube(job, need=0):
     une génération d'image ou de musique en cours est d'abord terminée."""
     if need > YOUTUBE_CTX:
         raise RuntimeError(f"vidéo trop longue pour le modèle : {need} jetons à lire, {YOUTUBE_CTX} au plus (≈ 4 h de parole)")
+    if SERVER.state == "ready" and SERVER.flyx:
+        # FLYX n'a pas /tokenize ni /props, et Whisper doit pouvoir tourner à côté
+        job.set(detail="relance du modèle avec llama.cpp (FLYX ne sert pas aux résumés)…")
+        SERVER.stop()
     if SERVER.state == "ready" and need > _server_ctx():
         job.set(detail=f"relance du modèle avec un contexte de {YOUTUBE_CTX // 1024}k ({need} jetons à lire)…")
         SERVER.stop()
@@ -169,6 +177,9 @@ def _llm_for_youtube(job, need=0):
         for k in ("mmproj_size", "model_present", "models_dir_bytes"):
             cfg.pop(k, None)
         cfg["ctx"] = YOUTUBE_CTX
+        # Pas de MTP ici : à 64k, Whisper (lancé sans libérer la carte) n'aurait plus la
+        # place, et un résumé génère trop peu de jetons pour que le gain compte.
+        cfg["spec_type"] = "none"
         services.claim_gpu("llama")
         SERVER.start(cfg, m)
     while SERVER.state == "starting":
@@ -293,7 +304,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/youtube":
             return self._json({"tools": youtube.status(), "history": youtube.history(), "lang": youtube.summary_lang(),
                                "model": youtube.model_id(),
-                               "llm": SERVER.status()["model"] if SERVER.state == "ready" else None})
+                               "llm": SERVER.status()["model"] if SERVER.state == "ready" and not SERVER.flyx else None})
         if path == "/api/youtube/thumb":
             data = youtube.thumb(q.get("id", ""))
             self.send_response(200)
@@ -305,13 +316,27 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/youtube/item":
             rec = youtube.load(q.get("id", ""))
             return self._json(youtube.public(rec) if rec else {"error": "vidéo inconnue"}, 200 if rec else 404)
+        if path == "/api/youtube/mp3":
+            return self._json({"files": youtube.mp3_list()})
+        if path == "/api/youtube/mp3/file":
+            f = youtube.mp3_file(q.get("name", ""))
+            if not f:
+                return self.send_error(404)
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/mpeg")
+            self.send_header("Content-Length", str(f.stat().st_size))
+            self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + quote(f.name))
+            self.end_headers()
+            with open(f, "rb") as fh:
+                shutil.copyfileobj(fh, self.wfile, 1 << 20)
+            return
         if path == "/api/podcasts":
             subs = podcast.feeds()
             ids = {f["id"] for f in subs}
             return self._json({"tools": youtube.status(), "feeds": [podcast._public_feed(f) for f in subs],
                                "singles": [h for h in podcast.history() if h["feed"] not in ids],   # épisodes isolés
                                "lang": youtube.summary_lang(), "model": youtube.model_id(),
-                               "llm": SERVER.status()["model"] if SERVER.state == "ready" else None,
+                               "llm": SERVER.status()["model"] if SERVER.state == "ready" and not SERVER.flyx else None,
                                "running": {j.episode: j.id for j in jobs.running("podcast") if getattr(j, "episode", None)}})
         if path == "/api/podcasts/episodes":
             return self._json({"episodes": podcast.feed_episodes(q.get("feed", ""))})
@@ -332,6 +357,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(hardware.live())
         if path == "/api/engine":
             return self._json(engine.status())
+        if path == "/api/flyx":
+            return self._json(flyx.status())
         if path == "/api/jobs":
             return self._json([j.to_dict() for j in jobs.all_jobs()[:20]])
         if path == "/api/logs":
@@ -449,6 +476,10 @@ class Handler(BaseHTTPRequestHandler):
             j = jobs.start("engine", f"Installation du moteur — {b.get('label', '')}",
                            lambda job: engine.install(job, b["method"], b.get("variant", ""), b.get("label", "")))
             return self._json({"job": j.to_dict()})
+        if path == "/api/flyx/install":
+            if jobs.running("flyx"):
+                return self._json({"error": "une installation de FLYX est déjà en cours"}, 409)
+            return self._json({"job": jobs.start("flyx", "Installation de FLYX", flyx.install).to_dict()})
         if path == "/api/engine/custom":
             p = b.get("path", "")
             if not os.path.isfile(p):
@@ -495,8 +526,12 @@ class Handler(BaseHTTPRequestHandler):
             m = models.find(b["model"].get("id", "")) if b.get("model") else None
             path_ = m["path"] if m else "<modèle.gguf>"
             mm = (m or {}).get("mmproj") or None
+            cfg = b.get("cfg") or {}
+            if cfg.get("engine") == "flyx":
+                return self._json({"cmd": command_line(str(flyx.bin_path() or "flyx"),
+                                                        flyx.build_args(cfg, path_, mm, alias=model_alias(m or {})))})
             return self._json({"cmd": command_line(engine.current_bin() or "llama-server",
-                                                    build_args(b.get("cfg") or {}, path_, mm, alias=model_alias(m or {})))})
+                                                    build_args(cfg, path_, mm, alias=model_alias(m or {})))})
         if path == "/api/presets":
             return self._json(presets.save(b["name"], b["model"], b["cfg"], b.get("id")))
         if path == "/api/presets/delete":
@@ -621,6 +656,17 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"lang": youtube.summary_lang()})
         if path == "/api/youtube/delete":
             return self._json({"deleted": youtube.delete(b.get("ids") or [])})
+        if path == "/api/youtube/mp3":
+            url = b.get("url", "").strip()
+            if not youtube.video_id(url):
+                return self._json({"error": "adresse YouTube non reconnue"}, 400)
+            j = jobs.start("youtube-mp3", f"MP3 — {url}", lambda job: youtube.mp3(job, url), who=self._who())
+            return self._json({"job": j.to_dict()})
+        if path == "/api/youtube/mp3/delete":
+            f = youtube.mp3_file(b.get("name", ""))
+            if f:
+                f.unlink()
+            return self._json({"files": youtube.mp3_list()})
         if path == "/api/youtube/ask":
             j = jobs.start("youtube", f"Question YouTube — {b['question'][:50]}",
                            lambda job: youtube.ask_saved(job, b["id"], b["question"], _llm_for_youtube),
@@ -811,9 +857,10 @@ def _slim(p):
     """Le profil sans le détail des couches (lourd et inutile à l'interface)."""
     d = {k: v for k, v in p.items() if k != "layers"}
     d["layer_bytes"] = [L["bytes"] for L in p["layers"]]
-    d["k_elems"] = sum(L["k_elems"] for L in p["layers"] if L["kind"] == "attn")
-    d["v_elems"] = sum(L["v_elems"] for L in p["layers"] if L["kind"] == "attn")
-    d["layer_kinds"] = [L["kind"] for L in p["layers"]]
+    # la couche MTP (chargée seulement avec --spec-type draft-mtp) n'est pas une couche du modèle
+    d["k_elems"] = sum(L["k_elems"] for L in p["layers"] if L["kind"] == "attn" and not L.get("mtp"))
+    d["v_elems"] = sum(L["v_elems"] for L in p["layers"] if L["kind"] == "attn" and not L.get("mtp"))
+    d["layer_kinds"] = ["mtp" if L.get("mtp") else L["kind"] for L in p["layers"]]
     return d
 
 

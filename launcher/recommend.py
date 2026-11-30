@@ -7,7 +7,7 @@ f16) et ne sacrifier que dans l'ordre le moins douloureux :
      dense : moins de couches sur le GPU (-ngl), ce qui coûte vite en vitesse
   4. en dernier recours : tout sur CPU
 """
-from . import estimate as est_mod
+from . import estimate as est_mod, flyx
 
 MiB = 1024 ** 2
 GiB = 1024 ** 3
@@ -49,6 +49,11 @@ def recommend(p, hw, goal="balanced", draft_profile=None, base=None):
         if base and k in base:
             cfg[k] = base[k]
     why = {}   # param → explication (la dernière l'emporte, l'ordre d'insertion est gardé)
+    if base and base.get("engine") == "flyx":
+        if flyx.supports(p) and hw.get("gpus"):
+            return _recommend_flyx(cfg, why, p, hw, goal)
+        why["engine"] = (f"FLYX ne sait pas charger cette architecture ({p['arch']})" if hw.get("gpus") else
+                         "FLYX exige une carte NVIDIA") + " : configuration pour llama.cpp."
     gpus = hw.get("gpus", [])
     has_gpu = bool(gpus)
     n_layer = p["n_layer"]
@@ -217,9 +222,54 @@ def _bisect(ok, lo, hi, smallest):
     return best
 
 
+def _recommend_flyx(cfg, why, p, hw, goal):
+    """FLYX : tous les poids sur le GPU, seul le contexte s'ajuste (cache KV fp8, MTP et
+    autres brouillons choisis par FLYX lui-même)."""
+    train = p["n_ctx_train"] or 32768
+    target = {"agent": 131072, "context": 131072, "speed": 16384}.get(goal, 32768)
+    target = min(train, target)
+    floor = 65536 if goal == "agent" else 8192
+    cfg.update(engine="flyx", flyx_kv="auto", flyx_spec=True)
+    why["engine"] = ("FLYX (expérimental) : tous les poids sur le GPU, décodage spéculatif intégré et sans perte "
+                     "(MTP, reprise de suites du contexte). Mesuré sur Qwen 3.8 27B : génération ×1,2 (prose) à ×2 "
+                     "(modification de code) par rapport à llama.cpp avec MTP, mais lecture des longs prompts ≈ 35 % "
+                     "plus lente.")
+    e = None
+    for ctx in _ctx_ladder(target, floor):
+        cfg["ctx"] = ctx
+        e = est_mod.estimate(p, cfg, hw)
+        if _fits(e):
+            break
+    why["ctx"] = (f"{_n(cfg['ctx'])} jetons : le plus long contexte visé ({_n(target)}) qui tient avec tous les poids "
+                  "sur le GPU. Cache KV en fp8 (choix de FLYX sur une carte de moins de 32 Gio libres)." if _fits(e) else
+                  "Même au contexte minimal, les poids et le cache ne tiennent pas dans la VRAM : FLYX refusera de "
+                  "charger ce modèle (il ne déporte rien en RAM). Prenez une quantification plus petite ou llama.cpp.")
+    return _finish(cfg, why, e, p, hw)
+
+
+def _try_mtp(cfg, why, e, p, hw):
+    """Tête MTP dans le fichier : décodage spéculatif à 3 jetons devinés, seulement s'il
+    tient sans rien sacrifier d'autre (contexte, cache KV, couches sur le GPU)."""
+    if not p.get("n_mtp") or cfg.get("spec_type", "none") != "none" or not e["vram"] or cfg.get("engine") == "flyx":
+        return e
+    trial = dict(cfg, spec_type="draft-mtp", spec_n_max=3, draft_model="")
+    e2 = est_mod.estimate(p, trial, hw)
+    if not _fits(e2):
+        why["spec_type"] = ("Le modèle a une tête MTP (décodage spéculatif intégré), mais elle demande ≈ 1 Gio de "
+                            "VRAM de plus qui manque ici : laissée de côté plutôt que de réduire le contexte.")
+        return e
+    cfg.update(spec_type="draft-mtp", spec_n_max=3, draft_model="")
+    why["spec_type"] = ("MTP activé (--spec-type draft-mtp, 3 jetons devinés) : la tête de prédiction du modèle devine "
+                        "les jetons suivants, que le modèle vérifie d'un seul passage. Mesuré sur Qwen 3.8 27B : "
+                        "génération ×1,6 (prose) à ×2,3 (code) pour ≈ 1 Gio de VRAM en plus. Au-delà de 3 jetons, "
+                        "la prose ralentit.")
+    return e2
+
+
 def _finish(cfg, why, e, p, hw):
+    e = _try_mtp(cfg, why, e, p, hw)
     verdict = _verdict(e, p, hw)
-    order = ("agent", "ngl", "n_cpu_moe", "ctx", "kv", "cache_reuse", "flash_attn", "threads", "cache_ram", "parallel", "model")
+    order = ("engine", "agent", "ngl", "n_cpu_moe", "ctx", "kv", "cache_reuse", "spec_type", "flash_attn", "threads", "cache_ram", "parallel", "model")
     items = sorted(why.items(), key=lambda kv: order.index(kv[0]) if kv[0] in order else 99)
     return {"cfg": cfg, "why": [{"param": k, "text": t} for k, t in items], "estimate": e, "verdict": verdict}
 
