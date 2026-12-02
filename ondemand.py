@@ -10,6 +10,10 @@ en train de traiter pour un agent (voir /api/activity).
 
     python3 ondemand.py [--allow IP_DU_PORTAIL] [--listen 0.0.0.0] [--port 8765] [--idle 600] [--podcasts 21600]
 
+Bot Hermes (onglet Hermes) : il tourne à côté du launcher et lui parle via ce portier, ce qui
+réveille le launcher quand le bot a besoin du modèle. S'il s'est arrêté alors qu'il est censé
+tourner, le portier réveille le launcher, qui le relance.
+
 Abonnements de l'onglet Podcasts : le portier réveille le launcher toutes les --podcasts
 secondes pour qu'il cherche les nouveaux épisodes (une fois par jour par podcast ; à chaque
 réveil et résumés tout seuls pour ceux en « résumé auto ») ; il se rendort ensuite.
@@ -47,8 +51,9 @@ libérer le PC ; il redémarre à la demande. Cette page se recharge toute seule
 class Launcher:
     """Le processus IA Launcher, démarré à la demande et arrêté après inactivité."""
 
-    def __init__(self, idle, podcasts=0):
+    def __init__(self, idle, podcasts=0, port=8765):
         self.idle = idle
+        self.port_portier = port
         self.podcasts = podcasts
         self.reveil = time.time()
         self.proc = None
@@ -77,7 +82,9 @@ class Launcher:
             self.proc = subprocess.Popen(
                 [sys.executable, str(ICI / "ialauncher.py"), "--port", "8770", "--no-browser"],
                 cwd=str(ICI), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                start_new_session=True)
+                start_new_session=True,
+                # Hermes passe par le portier pour joindre le modèle : ses requêtes réveillent le launcher
+                env={**os.environ, "IALAUNCHER_PORTIER": f"http://127.0.0.1:{self.port_portier}"})
             threading.Thread(target=self._lire_sortie, args=(self.proc,), daemon=True).start()
 
     def _lire_sortie(self, proc):
@@ -139,9 +146,25 @@ class Launcher:
         except (OSError, ValueError):
             return False
 
+    def bot_hermes_arrete(self):
+        """Le bot Hermes est-il censé tourner alors qu'il est arrêté ? (lu sans démarrer le launcher)"""
+        sys.path.insert(0, str(ICI))
+        from launcher import hermes
+        try:
+            return hermes.supported() and hermes.settings()["enabled"] and not hermes.gateway_pid()
+        except Exception:  # noqa: BLE001
+            return False
+
     def surveiller(self):
+        dernier_bot = 0
         while True:
             time.sleep(30)
+            if not self.vivant() and time.time() - dernier_bot > 300 and self.bot_hermes_arrete():
+                dernier_bot = time.time()
+                print(f"[{time.strftime('%T')}] réveil : le bot Hermes s'est arrêté, le launcher le relance", flush=True)
+                self.demarrer()
+                self.attendre()
+                self.derniere = time.time()
             if self.podcasts and time.time() - self.reveil > self.podcasts:
                 self.reveil = time.time()
                 if not self.vivant() and self.suivi_podcasts():
@@ -245,7 +268,7 @@ def main():
     a = ap.parse_args()
     autorisees = {x.strip() for x in a.allow.split(",") if x.strip() and x.strip() != "*"}
 
-    lanceur = Launcher(a.idle, a.podcasts if a.idle else 0)
+    lanceur = Launcher(a.idle, a.podcasts if a.idle else 0, a.port)
     threading.Thread(target=lanceur.surveiller, daemon=True).start()
     httpd = ThreadingHTTPServer((a.listen, a.port), fabriquer_handler(lanceur, autorisees))
     httpd.daemon_threads = True

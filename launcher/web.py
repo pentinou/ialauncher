@@ -16,7 +16,7 @@ from pathlib import Path
 from urllib.parse import urlparse, parse_qs, unquote, quote
 
 from . import (hardware, engine, flyx, jobs, journal, models, catalog, estimate, recommend, presets, paths, agents,
-               sdcpp, music, gen_catalog, services, storage, civitai, updates, youtube, podcast, cleanup)
+               sdcpp, music, gen_catalog, services, storage, civitai, updates, youtube, podcast, cleanup, hermes)
 from .server import SERVER
 
 UI_DIR = Path(__file__).resolve().parent.parent / "ui"
@@ -193,6 +193,44 @@ def _llm_for_youtube(job, need=0):
     return SERVER.base_url()
 
 
+def _llm_for_hermes(job):
+    """llama-server avec le modèle de Hermes (onglet Hermes), lancé avec le réglage « agent »
+    du launcher et le contexte choisi dans l'onglet. Un autre modèle lancé est remplacé, une fois
+    ses requêtes en cours terminées. Appelé dans une tâche de la file « gen »."""
+    s = hermes.settings()
+    m = models.find(s["model"]) if s["model"] else None
+    if not m:
+        raise RuntimeError("aucun modèle choisi pour Hermes (onglet Hermes)")
+    if SERVER.state == "ready" and not SERVER.flyx and (SERVER.model or {}).get("id") == m["id"] \
+            and _server_ctx() >= s["ctx"]:
+        return SERVER.base_url()
+    if SERVER.state != "starting":
+        while SERVER.state == "ready" and activite()["llm_en_cours"]:
+            job.set(detail="attente de la fin d'une réponse du modèle déjà lancé…")
+            if job.cancel_requested:
+                raise RuntimeError("annulé")
+            time.sleep(2)
+        job.set(detail=f"chargement du modèle {m['name']}…")
+        if services.claim_gpu("aucun"):   # carte libérée AVANT l'estimation, qui lit la VRAM libre
+            time.sleep(3)
+        p, _, hw, cfg = _estimate_ctx({"id": m["id"]}, {})
+        cfg = recommend.recommend(p, hw, "agent", _draft_profile(cfg), cfg)["cfg"]
+        for k in ("mmproj_size", "model_present", "models_dir_bytes"):
+            cfg.pop(k, None)
+        cfg["ctx"] = s["ctx"]   # pas plus : Whisper (résumés) doit pouvoir tourner à côté
+        SERVER.start(cfg, m)
+        journal.log(f"Hermes : chargement de {m['name']} (contexte {cfg['ctx']})")
+    while SERVER.state == "starting":
+        if job.cancel_requested:
+            raise RuntimeError("annulé pendant le chargement du modèle")
+        time.sleep(1)
+    if SERVER.state != "ready":
+        raise RuntimeError("le modèle n'a pas démarré : " + (SERVER.status().get("error") or "voir l'onglet Journaux"))
+    if (SERVER.model or {}).get("id") != m["id"]:
+        raise RuntimeError("un autre modèle vient d'être lancé depuis le launcher")
+    return SERVER.base_url()
+
+
 def _podcast_job(furl, eid, who="", title=""):
     """Tâche « résumé d'un épisode » dans la file des générations ; celle déjà en cours pour
     le même épisode si elle existe (clic pendant un résumé automatique, double clic…)."""
@@ -281,7 +319,7 @@ class Handler(BaseHTTPRequestHandler):
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
         if u.path != "/api/activity":
             _ACTIVITE["derniere"] = time.time()
-        if u.path.startswith("/proxy/"):
+        if u.path.startswith(("/proxy/", "/hermes/")):
             _ACTIVITE["usage"] = time.time()
         try:
             self._get(u.path, q)
@@ -293,6 +331,12 @@ class Handler(BaseHTTPRequestHandler):
     def _get(self, path, q):
         if path.startswith("/proxy/"):
             return self._proxy("GET", path[len("/proxy"):], b"")
+        if path == "/hermes/v1/models":   # sans charger le modèle : Hermes le demande au démarrage
+            return self._json({"object": "list", "data": [{"id": hermes.ALIAS, "object": "model", "owned_by": "ialauncher"}]})
+        if path.startswith("/hermes/"):   # sondes de Hermes (type de serveur…) : ni file ni chargement
+            if SERVER.state == "ready":
+                return self._proxy("GET", path[len("/hermes"):], b"")
+            return self._json({"error": {"message": "modèle pas encore chargé", "type": "not_found"}}, 404)
         if path == "/":
             return self._file("index.html")
         if path.startswith("/static/"):
@@ -440,6 +484,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(updates.prefill(q["ref"], q["repo"], q.get("type", "version")))
         if path == "/api/updates/user":
             return self._json(updates.load_user())
+        if path == "/api/hermes":
+            return self._json(hermes.status())
         if path == "/api/paths":
             return self._json({"home": str(paths.home()), "models": str(paths.models_dir()),
                                "engines": str(paths.engines_dir()), "logs": str(paths.logs_dir())})
@@ -453,6 +499,9 @@ class Handler(BaseHTTPRequestHandler):
             if u.path.startswith("/proxy/"):
                 n = int(self.headers.get("Content-Length") or 0)
                 return self._proxy("POST", u.path[len("/proxy"):] + ("?" + u.query if u.query else ""), self.rfile.read(n))
+            if u.path.startswith("/hermes/"):
+                n = int(self.headers.get("Content-Length") or 0)
+                return self._hermes_relay("POST", u.path[len("/hermes"):], self.rfile.read(n))
             if u.path == "/api/gen/grid/png":           # morceau binaire de la grille d'un tableau X/Y/Z
                 q = {k: v[0] for k, v in parse_qs(u.query).items()}
                 data = self.rfile.read(int(self.headers.get("Content-Length") or 0))
@@ -733,6 +782,25 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True})
         if path == "/api/updates/revert":
             return self._json(updates.revert(b["kind"], b["key"]))
+        if path == "/api/hermes/install":
+            if not hermes.supported():
+                return self._json({"error": "Hermes s'installe sous Linux, macOS ou WSL"}, 400)
+            j = next(iter(jobs.running("hermes-install")), None) or jobs.start(
+                "hermes-install", "Installation de Hermes Agent", hermes.update if hermes.installed() else hermes.install,
+                who=self._who())
+            return self._json(j.to_dict())
+        if path == "/api/hermes/settings":
+            if "model" in b or "ctx" in b:
+                if b.get("model") and not models.find(b["model"]):
+                    return self._json({"error": "modèle introuvable"}, 400)
+                hermes.save_settings(**{k: (int(b[k]) if k == "ctx" else b[k]) for k in ("model", "ctx") if k in b})
+                hermes.configure()
+            if "discord_user" in b or b.get("token"):
+                hermes.set_discord(b.get("discord_user"), b.get("token"))
+            return self._json(hermes.status())
+        if path == "/api/hermes/enable":
+            hermes.set_enabled(bool(b.get("on")))
+            return self._json(hermes.status())
         if path == "/api/agents/test":
             if SERVER.state != "ready":
                 return self._json({"ok": False, "detail": "le serveur n'est pas prêt"})
@@ -843,6 +911,45 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _client_gone(self):
+        """Le client a-t-il raccroché pendant l'attente ? (connexion lisible mais vide)"""
+        import select
+        import socket
+        try:
+            r, _, _ = select.select([self.connection], [], [], 0)
+            return bool(r) and self.connection.recv(1, socket.MSG_PEEK) == b""
+        except OSError:
+            return True
+
+    def _hermes_relay(self, method, path, body):
+        """Requête de Hermes : une tâche de la file des générations. Elle attend que ce qui
+        est en cours (images, vidéos, résumés) soit fini, charge le modèle de Hermes s'il le
+        faut, et la file reste réservée le temps de la réponse."""
+        turn, done, err = threading.Event(), threading.Event(), {}
+
+        def fn(job):
+            try:
+                _llm_for_hermes(job)
+            except Exception as e:
+                err["e"] = e
+                raise
+            finally:
+                turn.set()
+            job.set(0.5, "Hermes réfléchit…")
+            done.wait()
+
+        job = jobs.start("hermes", "Hermes", fn, queue="gen", who="Hermes")
+        try:
+            while not turn.wait(1):
+                if self._client_gone():
+                    job.cancel_requested = True
+                    return
+            if "e" in err:
+                return self._json({"error": {"message": f"IA Launcher : {err['e']}", "type": "server_error"}}, 503)
+            self._proxy(method, path, body)
+        finally:
+            done.set()
+
     # ---------------------------------------------------------------- chat (relais SSE)
     def _chat(self, b):
         if SERVER.state != "ready":
@@ -950,6 +1057,8 @@ def serve(port=8765, open_browser=True, host="127.0.0.1"):
     threading.Thread(target=_decharger_si_inactif, daemon=True).start()
     threading.Thread(target=_suivre_podcasts, daemon=True).start()
     threading.Thread(target=cleanup.loop, daemon=True).start()
+    hermes.LAUNCHER_PORT = port
+    threading.Thread(target=hermes.watch, daemon=True).start()
     if open_browser:
         threading.Timer(0.8, lambda: _open_browser(url)).start()
     import signal
