@@ -42,6 +42,7 @@ générale ; le code est indépendant.
 - [Image, vidéo, musique](#image-vidéo-musique)
 - [Résumé de vidéos YouTube](#résumé-de-vidéos-youtube)
 - [Résumé de podcasts](#résumé-de-podcasts)
+- [Agent Hermes sur Discord](#agent-hermes-sur-discord)
 - [Espace disque](#espace-disque)
 - [Mises à jour des moteurs et des modèles](#mises-à-jour-des-moteurs-et-des-modèles)
 - [Configurations enregistrées (presets)](#configurations-enregistrées-presets)
@@ -585,6 +586,29 @@ Les abonnements absents sont ajoutés sans résumé auto, puis leurs flux lus da
 flux injoignable est signalé sur sa vignette. Tout est rangé dans `podcasts/` :
 `feeds.json` (les podcasts), `<id>.json` par épisode résumé, et les pochettes réduites à 320 px.
 
+## Agent Hermes sur Discord
+
+**☤ Hermes** installe [Hermes Agent](https://hermes-agent.nousresearch.com/) (Nous Research) avec
+son script officiel, dans `hermes/` du dossier du launcher (`HERMES_HOME`) : une autre
+installation de Hermes (`~/.hermes`) n'est ni lue ni modifiée. Linux, macOS ou WSL.
+
+- **Modèle** : un modèle de la bibliothèque, qui appelle bien les outils (Qwen…), avec au
+  moins 64k de contexte. Hermes ne parle pas à llama-server mais au relais `/hermes/v1` du
+  launcher : chaque requête devient une tâche de la **file des générations**. Elle attend la
+  fin des images, vidéos et résumés en cours, puis le modèle est chargé (réglage « agent »,
+  contexte de l'onglet) s'il ne l'est pas. Les sondes de Hermes (GET) ne chargent rien.
+- **Discord** : le jeton du bot (gardé dans le `.env` de Hermes, droits 600, jamais renvoyé
+  à l'interface) et votre identifiant Discord, le seul auquel le bot répond. Le lien
+  d'invitation du bot est déduit du jeton.
+- **Bot actif** : `hermes gateway run --replace --external-supervisor`, détaché du launcher.
+  Il reste connecté quand le portier arrête le launcher, et ses requêtes passent par le portier,
+  ce qui réveille le launcher. S'il s'arrête, le launcher le relance (chaque minute ; abandon
+  après 3 arrêts en 10 min), et le portier réveille le launcher pour ça. Journal : celui de
+  Hermes (`hermes/logs/gateway.log`) dans l'onglet, sa sortie brute dans `logs/hermes.log`.
+
+Le bot a les outils de Hermes, dont le **terminal** de ce PC : seul votre identifiant
+Discord peut s'en servir, et Hermes demande confirmation avant une commande dangereuse.
+
 ## Espace disque
 
 L'onglet **Stockage** mesure tout ce qu'occupe le launcher, groupé : modèles de texte,
@@ -799,6 +823,7 @@ launcher/
   civitai.py           recherche sur Civitai (modèles de base, checkpoints, LoRA) et téléchargement
   storage.py           espace disque : mesure et suppression
   updates.py           mises à jour : moteurs, nouvelles versions des modèles, fiches, catalogue utilisateur
+  hermes.py            Hermes Agent : installation (script officiel, HERMES_HOME à part), réglages, bot Discord détaché
   youtube.py           résumé de vidéos : yt-dlp + Deno, sous-titres ou Whisper, SponsorBlock, résumé et questions par llama-server, historique
 ui/
   index.html, app.js, style.css   interface, sans framework ni build
@@ -806,6 +831,7 @@ ui/
   updates.js           onglet Mises à jour
   logs.js              onglet Journaux (suivi en direct)
   youtube.js           onglet YouTube
+  hermes.js            onglet Hermes
 linux/
   installer-service.sh   démarrage automatique (service systemd du portier)
   installer-logs.sh, logrotate-ialauncher   journaux dans /var/log/ialauncher, roulement par logrotate
@@ -845,6 +871,9 @@ L'interface web n'utilise que ces routes (JSON), utilisables aussi en script :
 | POST | `/api/updates/accept`, `/api/updates/ignore`, `/api/updates/revert` | valider un remplacement, ignorer un dépôt, annuler |
 | GET | `/api/youtube`, `/api/youtube/item?id=`, `/api/youtube/thumb?id=` | YouTube : outils installés, modèle lancé, langue des résumés, historique ; une vidéo résumée ; sa miniature |
 | POST | `/api/youtube/install`, `/api/youtube/install-whisper`, `/api/youtube/lang`, `/api/youtube/model`, `/api/youtube/run`, `/api/youtube/ask`, `/api/youtube/delete` | installer yt-dlp et Deno ; installer Whisper ; langue des résumés (`lang` : fr, en, es, de, it, pt) ; modèle des résumés (`id`) ; supprimer (`ids`) ; résumer (`url`, `again` pour refaire ; tâche de la file « gen », ou résultat enregistré) ; question (`id`, `question` ; tâche de la file « gen », réponse dans `result.answer`) |
+| GET | `/api/hermes` | Hermes : installé, version, réglages, bot en ligne, ce qui manque, journal |
+| POST | `/api/hermes/install`, `/api/hermes/settings`, `/api/hermes/enable` | installer ou mettre à jour ; modèle (`model`, `ctx`) et Discord (`discord_user`, `token`) ; bot actif (`on`) |
+| * | `/hermes/v1/…` | relais de Hermes : POST = tâche de la file « gen » (modèle de Hermes chargé au besoin) ; GET = transmis seulement si un modèle tourne |
 | GET | `/outputs/<kind>/<fichier>` | fichiers générés (requêtes Range pour les lecteurs audio / vidéo) |
 
 ## Désinstallation
