@@ -9,11 +9,9 @@ async function loadUpdates() {
   const root = $('mode-updates');
   if (!root.dataset.ready) {
     root.innerHTML = `
-    <section class="card"><h1>Moteurs</h1>
-      <p class="lead">Les programmes qui font tourner les modèles. Une nouvelle version apporte souvent la prise en charge de nouveaux modèles : mettez-les à jour avant d’essayer un modèle récent.</p>
+    <section class="card"><h1>Moteurs ${infoTip(`Les programmes qui font tourner les modèles. Une nouvelle version apporte souvent la prise en charge de nouveaux modèles : mettez-les à jour avant d’essayer un modèle récent.`)}</h1>
       <div id="upd-engines"><p class="muted">Vérification des dernières versions…</p></div></section>
-    <section class="card"><h1>Nouvelles versions des modèles</h1>
-      <p class="lead">Le launcher compare le nom de chaque modèle (catalogue texte, GGUF téléchargés, catalogue image et vidéo) aux dépôts publiés depuis sur Hugging Face par le même auteur et les quantiseurs reconnus. Il propose une <b>nouvelle version</b> (numéro plus élevé : Qwen 3.6 → 3.8, FLUX.2 → FLUX.3) ou une <b>variante</b> (même modèle, autre branche : Turbo, base, MTP…). Rien ne change sans votre accord : <b>Remplacer</b> met le nouveau modèle à la place de l’ancien dans le catalogue. Les fichiers déjà téléchargés restent sur le disque (l’onglet Stockage permet de les supprimer).</p>
+    <section class="card"><h1>Nouvelles versions des modèles ${infoTip(`Le launcher compare le nom de chaque modèle (catalogue texte, GGUF téléchargés, catalogue image et vidéo) aux dépôts publiés depuis sur Hugging Face par le même auteur et les quantiseurs reconnus. Il propose une <b>nouvelle version</b> (numéro plus élevé : Qwen 3.6 → 3.8, FLUX.2 → FLUX.3) ou une <b>variante</b> (même modèle, autre branche : Turbo, base, MTP…). Rien ne change sans votre accord : <b>Remplacer</b> met le nouveau modèle à la place de l’ancien dans le catalogue. Les fichiers déjà téléchargés restent sur le disque (l’onglet Stockage permet de les supprimer).`)}</h1>
       <div class="row-inline"><button class="btn primary" id="upd-scan" onclick="scanUpdates(true)">🔍 Chercher les nouvelles versions</button><span id="upd-when" class="muted small"></span></div>
       <div id="upd-models"></div></section>
     <section class="card"><h1>Choix déjà validés</h1><div id="upd-user" class="small"></div></section>`;

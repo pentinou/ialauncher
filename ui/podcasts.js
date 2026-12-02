@@ -12,8 +12,7 @@ const pcDate = (t) => t ? new Date(t * 1000).toLocaleDateString('fr-FR') : '';
 async function loadPodcasts() {
   const root = $('mode-podcasts');
   if (!root.dataset.ready) {
-    root.innerHTML = `<section class="card"><h1>Résumer un podcast</h1>
-      <p class="lead">Collez le <b>flux RSS</b> d'un podcast, son lien <b>Apple Podcasts</b> ou l'adresse de sa page web, puis <b>abonnez-vous</b> (il rejoint vos abonnements, dont les nouveaux épisodes sont signalés chaque jour) ou résumez <b>un seul épisode</b> sans vous abonner. Chaque épisode est transcrit par Whisper puis résumé en une phrase, comme une vidéo de l'onglet YouTube.</p>
+    root.innerHTML = `<section class="card"><h1>Résumer un podcast ${infoTip(`Collez le <b>flux RSS</b> d'un podcast, son lien <b>Apple Podcasts</b> ou l'adresse de sa page web, puis <b>abonnez-vous</b> (il rejoint vos abonnements, dont les nouveaux épisodes sont signalés chaque jour) ou résumez <b>un seul épisode</b> sans vous abonner. Chaque épisode est transcrit par Whisper puis résumé en une phrase, comme une vidéo de l'onglet YouTube.`)}</h1>
       <div id="pc-tools"></div>
       <div class="row-inline">
         <input id="pc-url" placeholder="https://…/rss  ou  https://podcasts.apple.com/…" size="50" onkeydown="if(event.key==='Enter')pcAdd()">
