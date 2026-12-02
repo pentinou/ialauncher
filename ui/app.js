@@ -69,6 +69,7 @@ async function liveTick() {
     for (const g of S.hw.gpus) { const u = l.gpus.find(x => x.index === g.index); if (u) Object.assign(g, u); }
     S.hw.ram = l.ram; S.hw.disk = l.disk;
     renderMachine(S.hw);
+    renderPause(l);
   } catch (e) { /* silencieux */ }
 }
 

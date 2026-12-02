@@ -400,7 +400,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/autounload":
             return self._json({"minutes": decharge_minutes()})
         if path == "/api/live":
-            return self._json(hardware.live())
+            return self._json({**hardware.live(), "paused": jobs.paused,
+                               "waiting": len([j for j in jobs.running() if j.queue == "gen"])})
         if path == "/api/engine":
             return self._json(engine.status())
         if path == "/api/flyx":
@@ -488,6 +489,23 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(updates.load_user())
         if path == "/api/hermes":
             return self._json(hermes.status())
+        if path == "/api/hermes/sessions":
+            return self._json({"sessions": hermes.sessions()})
+        if path == "/api/hermes/messages":
+            return self._json({"messages": hermes.messages(q.get("id", ""))})
+        if path == "/api/hermes/icon":    # logo de Hermes, pris dans son installation (pas copié dans ce dépôt)
+            f = hermes.root() / "hermes-agent" / "assets" / "icon-master.svg"
+            if not f.is_file():
+                self.send_error(404)
+                return
+            data = f.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/svg+xml")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "max-age=86400")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if path == "/api/paths":
             return self._json({"home": str(paths.home()), "models": str(paths.models_dir()),
                                "engines": str(paths.engines_dir()), "logs": str(paths.logs_dir())})
@@ -607,6 +625,20 @@ class Handler(BaseHTTPRequestHandler):
             cfg["unload_idle_min"] = max(0, int(b.get("minutes", DECHARGE_DEFAUT)))
             engine.save_config(cfg)
             return self._json({"minutes": cfg["unload_idle_min"]})
+        if path == "/api/pause":
+            # pause : tout est déchargé, les tâches restent en file (la tâche en cours repart au
+            # début) jusqu'à « reprendre ». Gardée dans config.json : elle survit à un redémarrage.
+            cfg = engine.load_config()
+            cfg["paused"] = bool(b.get("on"))
+            engine.save_config(cfg)
+            n = jobs.pause(cfg["paused"])
+            stopped = []
+            if cfg["paused"]:
+                stopped = services.claim_gpu("aucun")
+                # une tâche interrompue a pu relancer son serveur entre-temps
+                threading.Timer(3, lambda: services.claim_gpu("aucun")).start()
+            journal.log(f"{'pause' if cfg['paused'] else 'reprise'} demandée par {self._who()} ({n} tâche(s) en file)")
+            return self._json({"paused": jobs.paused, "waiting": n, "stopped": stopped})
         if path == "/api/unload":
             # tout décharger : les générations en cours sont annulées, sinon elles relanceraient leur serveur
             for j in jobs.running("gen"):
@@ -800,6 +832,13 @@ class Handler(BaseHTTPRequestHandler):
             if "discord_user" in b or b.get("token"):
                 hermes.set_discord(b.get("discord_user"), b.get("token"))
             return self._json(hermes.status())
+        if path == "/api/hermes/sessions/new":
+            return self._json(hermes.api("POST", "/api/sessions", {"title": b.get("title") or None})["session"])
+        if path == "/api/hermes/sessions/delete":
+            hermes.api("DELETE", "/api/sessions/" + quote(b.get("id", ""), safe=""))
+            return self._json({"ok": True})
+        if path == "/api/hermes/chat":
+            return self._hermes_chat(b.get("id", ""), b.get("input", ""))
         if path == "/api/hermes/enable":
             hermes.set_enabled(bool(b.get("on")))
             return self._json(hermes.status())
@@ -897,13 +936,22 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Transfer-Encoding", "chunked")
             self.end_headers()
             try:
+                broken = False
                 with resp:
                     while True:
-                        chunk = resp.readline()
+                        try:
+                            chunk = resp.readline()
+                        except Exception:  # noqa: BLE001 — llama-server arrêté en pleine réponse
+                            chunk, broken = b"", True
                         if not chunk:
                             break
                         self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
                         self.wfile.flush()
+                if broken or (jobs.paused and SERVER.state != "ready"):
+                    # modèle arrêté par la pause au milieu de la réponse : connexion coupée sans fin
+                    # de flux, pour que le client (Hermes) voie une erreur et renvoie sa demande
+                    self.close_connection = True
+                    return
                 self.wfile.write(b"0\r\n\r\n")
             except (BrokenPipeError, ConnectionResetError):
                 pass
@@ -912,6 +960,31 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+    def _hermes_chat(self, sid, text):
+        """Un tour de discussion avec Hermes (onglet Hermes) : flux SSE de son serveur d'API
+        (texte, outils, fin du tour) relayé tel quel au navigateur."""
+        if not sid or not text.strip():
+            return self._json({"error": "conversation ou message manquant"}, 400)
+        resp = hermes.api("POST", f"/api/sessions/{quote(sid, safe='')}/chat/stream", {"input": text},
+                          timeout=hermes.STALE, stream=True)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        try:
+            with resp:
+                while True:
+                    chunk = resp.read1(65536)
+                    if not chunk:
+                        break
+                    self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
+                    self.wfile.flush()
+            self.wfile.write(b"0\r\n\r\n")
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def _client_gone(self):
         """Le client a-t-il raccroché pendant l'attente ? (connexion lisible mais vide)"""
@@ -1056,6 +1129,9 @@ def serve(port=8765, open_browser=True, host="127.0.0.1"):
     if host != "127.0.0.1":
         print(f"⚠ écoute sur {host} : le launcher n'a PAS d'authentification ; limitez l'accès à ce port "
               "(pare-feu) au seul proxy qui en a une, ex. le SSO YunoHost", flush=True)
+    jobs.paused = bool(engine.load_config().get("paused"))
+    if jobs.paused:
+        print("en pause : les générations, résumés et demandes de Hermes attendent « reprendre »", flush=True)
     threading.Thread(target=_decharger_si_inactif, daemon=True).start()
     threading.Thread(target=_suivre_podcasts, daemon=True).start()
     threading.Thread(target=cleanup.loop, daemon=True).start()

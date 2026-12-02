@@ -563,6 +563,27 @@ async function unloadAll() {
   setTimeout(liveTick, 1500);   // la VRAM se libère une fois les processus terminés
 }
 
+// Pause : tout est déchargé, les tâches de la file attendent « reprendre » (la pause survit à un redémarrage)
+let pauseState = null;
+function renderPause(l) {
+  if (l.paused === undefined) return;
+  pauseState = l.paused;
+  const b = $('pause-btn');
+  b.textContent = l.paused ? `▶ reprendre${l.waiting ? ` (${l.waiting} en attente)` : ''}` : '⏸ pause';
+  b.className = 'pill unload' + (l.paused ? ' busy' : '');
+}
+async function togglePause() {
+  const on = !pauseState;
+  if (on && !confirm('Mettre en pause ?\n\nTout est déchargé (VRAM et RAM libérées). Les générations, résumés et demandes de Hermes restent en file et attendent « reprendre » ; celle en cours repart au début.')) return;
+  try {
+    const r = await api('/api/pause', {on});
+    toast(on ? `En pause${r.stopped.length ? ' — déchargé : ' + r.stopped.join(', ') : ''}` : `Reprise${r.waiting ? ` : ${r.waiting} tâche${r.waiting > 1 ? 's' : ''} en file` : ''}`);
+    renderPause(r);
+  } catch (e) { toast(e.message); }
+  pollServer(); refreshGenStatus();
+  setTimeout(liveTick, 1500);
+}
+
 // ------------------------------------------------------------------ stockage
 async function loadStorage() {
   const root = $('mode-storage');

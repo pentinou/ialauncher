@@ -42,6 +42,7 @@ générale ; le code est indépendant.
 - [Image, vidéo, musique](#image-vidéo-musique)
 - [Résumé de vidéos YouTube](#résumé-de-vidéos-youtube)
 - [Résumé de podcasts](#résumé-de-podcasts)
+- [Pause : libérer le PC](#pause--libérer-le-pc)
 - [Agent Hermes sur Discord](#agent-hermes-sur-discord)
 - [Espace disque](#espace-disque)
 - [Mises à jour des moteurs et des modèles](#mises-à-jour-des-moteurs-et-des-modèles)
@@ -586,6 +587,17 @@ Les abonnements absents sont ajoutés sans résumé auto, puis leurs flux lus da
 flux injoignable est signalé sur sa vignette. Tout est rangé dans `podcasts/` :
 `feeds.json` (les podcasts), `<id>.json` par épisode résumé, et les pochettes réduites à 320 px.
 
+## Pause : libérer le PC
+
+**⏸ pause** (en-tête) : tout est déchargé (llama-server, sd-server, ACE-Step) et les tâches de
+la file des générations attendent **▶ reprendre** : images, vidéos, résumés, demandes de Hermes.
+La tâche en cours est interrompue et remise en tête de file, avec le même identifiant (qui
+l'attendait, comme Hermes, l'attend toujours) : elle repart au début (un résumé garde sa
+transcription si elle était finie). Une réponse de Hermes en cours d'écriture est coupée net :
+Hermes la redemande, et sa demande attend la reprise (il patiente jusqu'à 12 h) ; sa
+conversation, elle, est gardée. La pause est gardée dans `config.json` (`paused`) : elle
+survit à un redémarrage du launcher, mais les tâches en attente, gardées en mémoire, non.
+
 ## Agent Hermes sur Discord
 
 **☤ Hermes** installe [Hermes Agent](https://hermes-agent.nousresearch.com/) (Nous Research) avec
@@ -612,6 +624,14 @@ installation de Hermes (`~/.hermes`) n'est ni lue ni modifiée. Linux, macOS ou 
   Hermes cite le chemin du fichier, joint à sa réponse Discord), `ialauncher_resume_youtube`,
   `ialauncher_resume_podcast` (lien d'épisode, ou liste des épisodes puis `episode`),
   `ialauncher_modeles`, `ialauncher_etat`. Ces tâches apparaissent « par Hermes ».
+
+- **Discuter dans l'onglet** : Hermes ouvre son serveur d'API en local (`127.0.0.1:8642`, clé
+  gardée dans son `.env`, jamais envoyée au navigateur) ; le launcher relaie la conversation
+  (`/api/hermes/chat`, flux SSE : texte, outils, fin du tour). Même mémoire et mêmes outils que
+  sur Discord ; la liste montre aussi les conversations de Discord et du terminal. Les images et
+  vidéos que Hermes cite s'affichent dans la conversation. Discord est facultatif.
+- **Outils visibles d'emblée** (`tools.tool_search.enabled: off`) : sinon un modèle local passe
+  deux ou trois appels à chercher les outils du launcher avant de s'en servir.
 
 Le bot a les outils de Hermes, dont le **terminal** de ce PC : seul votre identifiant
 Discord peut s'en servir, et Hermes demande confirmation avant une commande dangereuse.
@@ -880,6 +900,9 @@ L'interface web n'utilise que ces routes (JSON), utilisables aussi en script :
 | GET | `/api/youtube`, `/api/youtube/item?id=`, `/api/youtube/thumb?id=` | YouTube : outils installés, modèle lancé, langue des résumés, historique ; une vidéo résumée ; sa miniature |
 | POST | `/api/youtube/install`, `/api/youtube/install-whisper`, `/api/youtube/lang`, `/api/youtube/model`, `/api/youtube/run`, `/api/youtube/ask`, `/api/youtube/delete` | installer yt-dlp et Deno ; installer Whisper ; langue des résumés (`lang` : fr, en, es, de, it, pt) ; modèle des résumés (`id`) ; supprimer (`ids`) ; résumer (`url`, `again` pour refaire ; tâche de la file « gen », ou résultat enregistré) ; question (`id`, `question` ; tâche de la file « gen », réponse dans `result.answer`) |
 | GET | `/api/hermes` | Hermes : installé, version, réglages, bot en ligne, ce qui manque, journal |
+| GET/POST | `/api/hermes/sessions`, `/api/hermes/messages?id=`, `/api/hermes/sessions/new`, `/api/hermes/sessions/delete`, `/api/hermes/chat` | discussion avec Hermes : conversations, historique, nouvelle, supprimer, un tour (`id`, `input` ; flux SSE de son API) |
+| GET | `/api/hermes/icon` | logo de Hermes (pris dans son installation) |
+| POST | `/api/pause` | pause (`on`) : tout décharger, la file des générations attend la reprise |
 | POST | `/api/hermes/install`, `/api/hermes/settings`, `/api/hermes/enable` | installer ou mettre à jour ; modèle (`model`, `ctx`) et Discord (`discord_user`, `token`) ; bot actif (`on`) |
 | * | `/hermes/v1/…` | relais de Hermes : POST = tâche de la file « gen » (modèle de Hermes chargé au besoin) ; GET = transmis seulement si un modèle tourne |
 | GET | `/outputs/<kind>/<fichier>` | fichiers générés (requêtes Range pour les lecteurs audio / vidéo) |

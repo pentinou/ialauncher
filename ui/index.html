@@ -16,7 +16,7 @@
     <button class="mode" data-mode="music" onclick="showMode('music')">🎵 Musique</button>
     <button class="mode" data-mode="youtube" onclick="showMode('youtube')">▶ YouTube</button>
     <button class="mode" data-mode="podcasts" onclick="showMode('podcasts')">🎙 Podcasts</button>
-    <button class="mode" data-mode="hermes" onclick="showMode('hermes')">☤ Hermes</button>
+    <button class="mode" data-mode="hermes" onclick="showMode('hermes')"><img class="mode-ico" src="/api/hermes/icon" alt="" onerror="this.outerHTML='☤'"> Hermes</button>
     <button class="mode" data-mode="storage" onclick="showMode('storage')">💾 Stockage</button>
     <button class="mode" data-mode="updates" onclick="showMode('updates')">🔄 Mises à jour</button>
     <button class="mode" data-mode="logs" onclick="showMode('logs')">📜 Journaux</button>
@@ -25,6 +25,7 @@
     <span class="pill" id="pill-engine">moteur…</span>
     <span class="pill" id="pill-server">serveur arrêté</span>
     <button class="pill unload" onclick="unloadAll()" title="arrête llama-server, sd-server et ACE-Step : libère la VRAM et la RAM qu'ils occupent">⏏ tout décharger</button>
+    <button class="pill unload" id="pause-btn" onclick="togglePause()" title="libère le PC : tout est déchargé et les générations, résumés et demandes de Hermes attendent « reprendre » (celle en cours repart au début)">⏸ pause</button>
     <select class="pill" id="autounload" onchange="setAutoUnload(this.value)" title="décharge tout seul les modèles quand personne ne s'en sert (générations, discussions, agents) ; un onglet ouvert sans rien faire ne compte pas">
       <option value="10">auto : 10 min</option><option value="30">auto : 30 min</option>
       <option value="60">auto : 1 h</option><option value="0">auto : jamais</option>

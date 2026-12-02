@@ -20,11 +20,14 @@ import base64
 import json
 import os
 import re
+import secrets
 import signal
 import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -33,8 +36,9 @@ from . import paths, journal
 INSTALL_URL = "https://hermes-agent.nousresearch.com/install.sh"
 ALIAS = "ialauncher"           # nom du modèle vu par Hermes (llama-server l'ignore)
 DEFAULT_CTX = 65536            # minimum demandé par Hermes pour une session
-STALE = 3600                   # Hermes attend jusqu'à 1 h la première réponse (file d'attente)
+STALE = 43200                  # Hermes attend jusqu'à 12 h la première réponse (file d'attente, pause)
 LAUNCHER_PORT = 0              # fixé par web.serve
+API_PORT = 8642                # serveur d'API de Hermes (127.0.0.1), pour la discussion de l'onglet
 _lock = threading.Lock()
 _ver = {"at": 0, "v": None}
 _starts = []                   # lancements récents du bot (pour ne pas boucler sur un plantage)
@@ -213,11 +217,17 @@ def configure():
                  ("model.context_length", str(s["ctx"])), ("agent.local_stream_stale_timeout", str(STALE)),
                  ("mcp_servers.ialauncher.command", str(MCP_SCRIPT)),
                  ("mcp_servers.ialauncher.env.IALAUNCHER_URL", launcher_url()),
-                 ("mcp_servers.ialauncher.timeout", str(STALE)), ("mcp_servers.ialauncher.connect_timeout", "60")):
+                 ("mcp_servers.ialauncher.timeout", str(STALE)), ("mcp_servers.ialauncher.connect_timeout", "60"),
+                 # tous les outils visibles d'emblée : sans ça, un modèle local passe 2-3 appels à les
+                 # chercher (tool_search, tool_describe) avant de s'en servir
+                 ("tools.tool_search.enabled", "off")):
         r = run(["config", "set", k, v])
         if r.returncode != 0:
             raise RuntimeError(f"hermes config set {k} : {(r.stderr or r.stdout).strip()[-300:]}")
-    env_set({"HERMES_API_TIMEOUT": str(STALE + 600)})
+    # Serveur d'API de Hermes, en local seulement : la discussion de l'onglet passe par lui
+    # (via le launcher, qui garde la clé) avec les mêmes outils et la même mémoire que Discord.
+    env_set({"HERMES_API_TIMEOUT": str(STALE + 600), "API_SERVER_ENABLED": "true", "API_SERVER_HOST": "127.0.0.1",
+             "API_SERVER_PORT": str(API_PORT), "API_SERVER_KEY": env_get("API_SERVER_KEY") or secrets.token_urlsafe(32)})
 
 
 def set_discord(user=None, token=None):
@@ -264,7 +274,7 @@ def gateway_pid():
     try:
         pid = int(_pidfile().read_text())
         with open(f"/proc/{pid}/cmdline", "rb") as f:
-            if b"gateway" in f.read():
+            if b"hermes" in f.read():
                 return pid
     except (OSError, ValueError):
         pass
@@ -278,11 +288,52 @@ def ready():
         missing.append("Hermes n'est pas installé")
     if not s["model"]:
         missing.append("aucun modèle choisi")
-    if not env_get("DISCORD_BOT_TOKEN"):
-        missing.append("jeton du bot Discord manquant")
-    if not s["discord_user"]:
+    if env_get("DISCORD_BOT_TOKEN") and not s["discord_user"]:
         missing.append("votre identifiant Discord manque (sans lui, le bot ne répond à personne)")
     return missing
+
+
+# ---------------------------------------------------------------- discussion (API de Hermes)
+def api(method, path, body=None, timeout=30, stream=False):
+    """Appel au serveur d'API de Hermes (clé ajoutée ici : elle ne va pas au navigateur)."""
+    req = urllib.request.Request(f"http://127.0.0.1:{API_PORT}{path}", method=method,
+                                 data=None if body is None else json.dumps(body).encode(),
+                                 headers={"Authorization": f"Bearer {env_get('API_SERVER_KEY')}",
+                                          "Content-Type": "application/json"})
+    try:
+        r = urllib.request.urlopen(req, timeout=timeout)
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"Hermes : HTTP {e.code} {e.read()[:300].decode('utf-8', 'replace')}") from None
+    except OSError:
+        raise RuntimeError("Hermes ne répond pas : activez-le (interrupteur « Hermes actif »)") from None
+    if stream:
+        return r
+    with r:
+        return json.loads(r.read() or b"{}")
+
+
+def sessions(limit=40):
+    out = []
+    for x in api("GET", f"/api/sessions?limit={limit}").get("data", []):
+        if x.get("hidden") or x.get("is_internal_child") or x.get("archived"):
+            continue
+        out.append({k: x.get(k) for k in ("id", "source", "title", "preview", "last_active", "started_at", "message_count")})
+    return out
+
+
+def messages(sid):
+    """Historique lisible : messages, et pour chaque appel d'outil son nom et son aperçu."""
+    out = []
+    for m in api("GET", f"/api/sessions/{urllib.parse.quote(sid)}/messages?inline_images=false&limit=500").get("data", []):
+        if m.get("role") == "user":
+            out.append({"role": "user", "content": m.get("content") or ""})
+        elif m.get("role") == "assistant":
+            for c in m.get("tool_calls") or []:
+                f = c.get("function") or {}
+                out.append({"role": "tool", "name": f.get("name", ""), "preview": (f.get("arguments") or "")[:160]})
+            if m.get("content"):
+                out.append({"role": "assistant", "content": m["content"]})
+    return out
 
 
 def start_gateway():
@@ -380,4 +431,4 @@ def status():
     return {"supported": supported(), "installed": installed(), "version": version() if installed() else None,
             "home": str(root()), "settings": s, "has_token": bool(env_get("DISCORD_BOT_TOKEN")),
             "invite": invite_url(), "running": bool(pid), "pid": pid, "missing": ready(),
-            "relay": relay_url(), "log": log_tail()}
+            "relay": relay_url(), "log": log_tail(), "outputs": str(paths.outputs_dir())}
