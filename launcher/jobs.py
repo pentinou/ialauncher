@@ -11,6 +11,9 @@ from . import journal
 _jobs = {}
 _lock = threading.Lock()
 _seq = itertools.count()
+# Pause (bouton « pause » de l'en-tête) : les tâches de la file « gen » attendent ; celle en
+# cours a été interrompue et repart au début, à la même place et avec le même id.
+paused = False
 
 
 class Job:
@@ -29,6 +32,8 @@ class Job:
         self.queue = None           # file d'attente partagée (ex. « gen » : une génération à la fois)
         self.seq = next(_seq)
         self.who = ""
+        self.active = False         # sortie de la file : fn tourne
+        self.restart = False        # interrompue par la pause : à relancer après la reprise
 
     def logline(self, s):
         self.log.append(s.rstrip())
@@ -63,20 +68,50 @@ def start(kind, label, fn, queue=None, who=""):
     journal.log(f"tâche {job.id} demandée{' par ' + who if who else ''} : {label}")
 
     def run():
-        try:
-            _wait_turn(job)
-            t0 = time.time()
-            job.result = fn(job)
-            job.state = "cancelled" if job.cancel_requested else "done"
-            job.progress = 1.0
-            journal.log(f"tâche {job.id} {'annulée' if job.cancel_requested else 'terminée'} en {time.time() - t0:.0f} s")
-        except Exception as e:  # noqa: BLE001 — on veut tout remonter à l'UI
-            job.state = "cancelled" if job.cancel_requested else "error"
-            job.error = str(e) or e.__class__.__name__
-            job.logline(traceback.format_exc())
-            journal.log(f"tâche {job.id} {'annulée' if job.cancel_requested else 'en erreur : ' + job.error}")
+        while True:
+            try:
+                _wait_turn(job)
+                job.active = True
+                t0 = time.time()
+                job.result = fn(job)
+                if job.restart:
+                    _requeue(job)
+                    continue
+                job.state = "cancelled" if job.cancel_requested else "done"
+                job.progress = 1.0
+                journal.log(f"tâche {job.id} {'annulée' if job.cancel_requested else 'terminée'} en {time.time() - t0:.0f} s")
+            except Exception as e:  # noqa: BLE001 — on veut tout remonter à l'UI
+                if job.restart:
+                    _requeue(job)
+                    continue
+                job.state = "cancelled" if job.cancel_requested else "error"
+                job.error = str(e) or e.__class__.__name__
+                job.logline(traceback.format_exc())
+                journal.log(f"tâche {job.id} {'annulée' if job.cancel_requested else 'en erreur : ' + job.error}")
+            job.active = False
+            return
     threading.Thread(target=run, daemon=True).start()
     return job
+
+
+def _requeue(job):
+    job.restart = job.cancel_requested = job.active = False
+    job.progress, job.result = 0.0, None
+    job.logline("— interrompue par la pause : reprendra au début —")
+    journal.log(f"tâche {job.id} interrompue par la pause, remise en tête de file")
+
+
+def pause(on):
+    """Pause : la tâche en cours de la file « gen » est interrompue et remise en tête (une
+    requête de Hermes, elle, se termine quand son modèle est arrêté : Hermes la renvoie et
+    elle attend la reprise). Renvoie le nombre de tâches en attente."""
+    global paused
+    paused = bool(on)
+    if paused:
+        for j in running():
+            if j.queue == "gen" and j.active and j.kind != "hermes":
+                j.restart = j.cancel_requested = True
+    return len([j for j in running() if j.queue == "gen"])
 
 
 def ahead(job):
@@ -89,6 +124,14 @@ def _wait_turn(job):
     n0 = None
     while True:
         n = len(ahead(job))
+        if paused and job.queue == "gen":
+            if job.cancel_requested:
+                raise RuntimeError("annulé pendant la pause")
+            if n0 != "pause":
+                job.set(detail="en pause : reprendra au clic sur « reprendre »")
+                n0 = "pause"
+            time.sleep(1)
+            continue
         if not n:
             break
         if job.cancel_requested:
