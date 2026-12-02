@@ -606,6 +606,13 @@ installation de Hermes (`~/.hermes`) n'est ni lue ni modifiée. Linux, macOS ou 
   après 3 arrêts en 10 min), et le portier réveille le launcher pour ça. Journal : celui de
   Hermes (`hermes/logs/gateway.log`) dans l'onglet, sa sortie brute dans `logs/hermes.log`.
 
+- **Outils du launcher** : `hermes_mcp.py`, serveur MCP (stdio) que Hermes lance lui-même
+  (`mcp_servers.ialauncher`, délai d'une heure par outil). Il appelle l'API du launcher via
+  le portier : `ialauncher_image`, `ialauncher_video` (tâches de la file des générations ;
+  Hermes cite le chemin du fichier, joint à sa réponse Discord), `ialauncher_resume_youtube`,
+  `ialauncher_resume_podcast` (lien d'épisode, ou liste des épisodes puis `episode`),
+  `ialauncher_modeles`, `ialauncher_etat`. Ces tâches apparaissent « par Hermes ».
+
 Le bot a les outils de Hermes, dont le **terminal** de ce PC : seul votre identifiant
 Discord peut s'en servir, et Hermes demande confirmation avant une commande dangereuse.
 
@@ -797,6 +804,7 @@ Rien n'est écrit dans `~/.claude`, `~/.codex` ou `~/.config/opencode`.
 
 ```
 ialauncher.py          point d'entrée (argparse, lance web.serve)
+hermes_mcp.py          outils du launcher pour Hermes (serveur MCP stdio : images, vidéos, résumés)
 ondemand.py            portier : accès réseau filtré par adresse, démarrage à la demande, arrêt après inactivité
 start.sh               mise à jour (git pull, moteur llama.cpp) puis lancement
 launcher/

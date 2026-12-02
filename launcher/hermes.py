@@ -26,6 +26,7 @@ import sys
 import threading
 import time
 import urllib.request
+from pathlib import Path
 
 from . import paths, journal
 
@@ -156,10 +157,16 @@ def update(job):
 
 
 # ---------------------------------------------------------------- configuration
+def launcher_url():
+    """Adresse du launcher vue par Hermes : le portier s'il y en a un (il réveille le launcher)."""
+    return (os.environ.get("IALAUNCHER_PORTIER") or f"http://127.0.0.1:{LAUNCHER_PORT or 8765}").rstrip("/")
+
+
 def relay_url():
-    """Adresse du relais vue par Hermes : le portier s'il y en a un (il réveille le launcher)."""
-    base = os.environ.get("IALAUNCHER_PORTIER") or f"http://127.0.0.1:{LAUNCHER_PORT or 8765}"
-    return base.rstrip("/") + "/hermes/v1"
+    return launcher_url() + "/hermes/v1"
+
+
+MCP_SCRIPT = Path(__file__).resolve().parent.parent / "hermes_mcp.py"
 
 
 def _env_file():
@@ -197,12 +204,16 @@ def env_set(values):
 
 
 def configure():
-    """Branche Hermes sur le relais du launcher (fournisseur « custom »)."""
+    """Branche Hermes sur le relais du launcher (fournisseur « custom ») et lui donne les outils
+    du launcher (serveur MCP hermes_mcp.py, lancé par Hermes ; une génération vidéo peut durer)."""
     if not installed():
         return
     s = settings()
     for k, v in (("model.provider", "custom"), ("model.base_url", relay_url()), ("model.default", ALIAS),
-                 ("model.context_length", str(s["ctx"])), ("agent.local_stream_stale_timeout", str(STALE))):
+                 ("model.context_length", str(s["ctx"])), ("agent.local_stream_stale_timeout", str(STALE)),
+                 ("mcp_servers.ialauncher.command", str(MCP_SCRIPT)),
+                 ("mcp_servers.ialauncher.env.IALAUNCHER_URL", launcher_url()),
+                 ("mcp_servers.ialauncher.timeout", str(STALE)), ("mcp_servers.ialauncher.connect_timeout", "60")):
         r = run(["config", "set", k, v])
         if r.returncode != 0:
             raise RuntimeError(f"hermes config set {k} : {(r.stderr or r.stdout).strip()[-300:]}")

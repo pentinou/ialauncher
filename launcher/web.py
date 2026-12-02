@@ -282,6 +282,8 @@ class Handler(BaseHTTPRequestHandler):
         """Qui demande : l'IP réelle (derrière YunoHost et le portier) et le type d'appareil."""
         ip = (self.headers.get("X-Forwarded-For") or self.client_address[0]).split(",")[0].strip()
         ua = self.headers.get("User-Agent", "")
+        if ua.startswith("Hermes"):   # outils du launcher appelés par l'agent (hermes_mcp.py)
+            return "Hermes"
         dev = next((k for k in ("Android", "iPhone", "iPad", "Windows", "Macintosh", "Linux") if k in ua), "?")
         return f"{ip} ({dev})"
 

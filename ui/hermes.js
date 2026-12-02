@@ -8,7 +8,7 @@ const H = {status: null, timer: null};
 async function loadHermes() {
   const root = $('mode-hermes');
   if (!root.dataset.ready) {
-    root.innerHTML = `<section class="card"><h1>Hermes Agent ${infoTip(`<b>Hermes</b> est un agent (Nous Research) : il discute, se souvient de vous, utilise des outils et exécute des tâches programmées. Ici, il réfléchit avec <b>un modèle de votre bibliothèque</b> et vous répond sur <b>Discord</b>.<br><br>Ses requêtes passent par la <b>file des générations</b> du launcher : il attend la fin des images, vidéos et résumés en cours, puis le modèle est chargé s'il ne l'est pas. Il est installé dans le dossier du launcher, à part de toute autre installation de Hermes.`)}</h1>
+    root.innerHTML = `<section class="card"><h1>Hermes Agent ${infoTip(`<b>Hermes</b> est un agent (Nous Research) : il discute, se souvient de vous, utilise des outils et exécute des tâches programmées. Ici, il réfléchit avec <b>un modèle de votre bibliothèque</b> et vous répond sur <b>Discord</b>.<br><br>Ses requêtes passent par la <b>file des générations</b> du launcher : il attend la fin des images, vidéos et résumés en cours, puis le modèle est chargé s'il ne l'est pas. Il peut aussi se servir du launcher : <b>générer des images et des vidéos</b>, <b>résumer une vidéo YouTube ou un podcast</b>, voir ce qui tourne. Demandez-le-lui simplement sur Discord : les fichiers sont joints à sa réponse.<br><br>Il est installé dans le dossier du launcher, à part de toute autre installation de Hermes.`)}</h1>
         <div id="h-install"></div><div id="h-install-job"></div></section>
       <div id="h-rest"></div>`;
     root.dataset.ready = '1';
