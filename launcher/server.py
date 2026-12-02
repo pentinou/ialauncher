@@ -183,6 +183,8 @@ class Server:
             self.state, self.error = "starting", ""
             self.started = time.time()
             self.model, self.cfg = model, cfg
+            from . import cleanup
+            cleanup.touch_llm(model, cfg)
             kw = {}
             if sys.platform == "win32":
                 kw["creationflags"] = 0x08000000

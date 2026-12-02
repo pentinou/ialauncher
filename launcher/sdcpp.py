@@ -558,6 +558,8 @@ def generate(job, req):
     ensure_server(m, req.get("opts") or {}, job)
     caps = SD.info.get("caps") or {}
     prompt, loras = _loras(req.get("prompt", ""), caps)
+    from . import cleanup
+    cleanup.touch_sd(m, loras)
     seed = int(req.get("seed", -1))
     if seed < 0:
         seed = random.randint(0, 2 ** 31 - 1)

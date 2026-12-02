@@ -8,6 +8,14 @@ const GiB = 1024 ** 3, MiB = 1024 ** 2;
 const fmtG = (b) => (b / GiB).toFixed(b < GiB ? 2 : 1).replace('.', ',') + ' Gio';
 const fmtB = (b) => b >= GiB ? fmtG(b) : (b / MiB).toFixed(0) + ' Mio';
 const fmtN = (n) => Number(n).toLocaleString('fr-FR');
+// Explication repliée derrière un « i » : au survol (souris), au toucher (téléphone : toucher ailleurs
+// la referme) ou au clavier. Même balisage écrit à la main dans index.html.
+const infoTip = (html) => `<span class="i-tip" tabindex="0" role="button" aria-label="explications">i<span class="i-txt">${html}</span></span>`;
+document.addEventListener('click', (e) => {
+  const t = e.target.closest('.i-tip');
+  document.querySelectorAll('.i-tip.open').forEach(x => { if (x !== t) x.classList.remove('open'); });
+  if (t) t.classList.toggle('open');
+});
 const esc = (s) => String(s ?? '').replace(/[<>&"]/g, c => ({'<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;'}[c]));
 async function api(path, body) {
   const r = await fetch(path, body === undefined ? {} : {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
@@ -809,6 +817,36 @@ async function selectLocalKeepCfg(id) {
 }
 async function deletePreset(id) { if (!confirm('Supprimer ce preset ?')) return; await api('/api/presets/delete', {id}); refreshPresets(); }
 
+// ------------------------------------------------------------------ ménage automatique
+// Modèles, checkpoints et LoRA inutilisés depuis 60 jours : annoncés une semaine avant leur
+// suppression. La fenêtre s'ouvre une fois par jour (ou quand la liste change).
+async function checkCleanup() {
+  let d; try { d = await api('/api/cleanup'); } catch (e) { return; }
+  const key = d.soon.map(s => s.id).join('|') + new Date().toDateString();
+  if (!d.soon.length || localStorage.getItem('cleanup.shown') === key) return;
+  localStorage.setItem('cleanup.shown', key);
+  renderCleanup(d);
+  $('cleanup').showModal();
+}
+function renderCleanup(d) {
+  const day = (t) => new Date(t * 1000).toLocaleDateString('fr-FR');
+  $('cleanup').innerHTML = `<h1>🗑 Ménage automatique</h1>
+    <p class="muted">Inutilisés depuis ${d.days} jours : ils seront supprimés à la date indiquée, sauf si vous les gardez.</p>
+    ${d.soon.map(s => `<div class="cl-row" data-id="${esc(s.id)}"><div class="cl-name"><b>${esc(s.label)}</b>
+      <div class="small muted">${fmtB(s.size)} · inutilisé depuis le ${day(s.last)} · <b>supprimé le ${day(s.due)}</b></div></div>
+      <button class="btn small" onclick="keepItem(this, false)">Garder ${d.days} jours de plus</button>
+      <button class="btn small" onclick="keepItem(this, true)">Toujours garder</button></div>`).join('')}
+    <div class="cl-end"><button class="btn primary" onclick="$('cleanup').close()">OK</button></div>`;
+}
+async function keepItem(btn, always) {
+  try {
+    await api('/api/cleanup/keep', {id: btn.closest('.cl-row').dataset.id, always});
+    const d = await api('/api/cleanup');
+    if (d.soon.length) renderCleanup(d); else $('cleanup').close();
+    toast(always ? 'Ne sera jamais supprimé automatiquement' : `Gardé : le compte repart pour ${d.days} jours`);
+  } catch (e) { toast(e.message); }
+}
+
 // ------------------------------------------------------------------ démarrage
 (async function init() {
   try {
@@ -817,6 +855,7 @@ async function deletePreset(id) { if (!confirm('Supprimer ce preset ?')) return;
     renderSettings();
     pollServer();
     refreshAgents();
+    checkCleanup();
     setInterval(liveTick, 3000);
     // reprend les tâches en cours (ex. compilation lancée avant un rechargement de page)
     const jobs = await api('/api/jobs');

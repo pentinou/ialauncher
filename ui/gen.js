@@ -41,19 +41,15 @@ async function refreshGenStatus() {
 function visualSkeleton(kind) {
   const isV = kind === 'video';
   return `
-  <section class="card"><h1>Moteur : stable-diffusion.cpp</h1>
-    <p class="lead">Le « llama.cpp de l'image » : même bibliothèque (ggml), mêmes fichiers GGUF quantifiés, compilé pour votre carte. Il lit aussi vos checkpoints de Stable Diffusion WebUI / Forge, sans ComfyUI ni Python. Le launcher lance <code>sd-server</code> en arrière-plan et lui envoie vos réglages.</p>
+  <section class="card"><h1>Moteur : stable-diffusion.cpp ${infoTip(`Le « llama.cpp de l'image » : même bibliothèque (ggml), mêmes fichiers GGUF quantifiés, compilé pour votre carte. Il lit aussi vos checkpoints de Stable Diffusion WebUI / Forge, sans ComfyUI ni Python. Le launcher lance <code>sd-server</code> en arrière-plan et lui envoie vos réglages.`)}</h1>
     <div id="sd-engine-${kind}"></div></section>
-  <section class="card adultbar"><label class="switch"><input type="checkbox" class="nsfw-box" ${G.nsfw ? 'checked' : ''} onchange="setNsfw(this.checked)"> 🔞 <b>Contenu adulte</b></label>
-    <span class="muted small">Décoché : images Civitai tout public seulement, dans les vignettes des modèles, checkpoints et LoRA comme dans les résultats de recherche, et les fichiers de la galerie marqués 🔞 sont masqués. Coché : tout est montré. Vaut pour les onglets Image et Vidéo.</span></section>
-  <section class="card"><h1><span class="num">1</span> Modèle</h1>
-    <p class="lead">${isV ? 'Un modèle vidéo = un transformer de diffusion + un encodeur de texte + un VAE (qui décode les images latentes en pixels). Le launcher télécharge les trois.' : 'Tous ces modèles tournent dans le même moteur (stable-diffusion.cpp, ci-dessus).'} Choisissez un modèle, puis ses poids (checkpoint), puis d’éventuels LoRA. Il manque un modèle ? « Chercher sur Civitai », type « Modèles de base ».</p>
+  <section class="card adultbar"><label class="switch"><input type="checkbox" class="nsfw-box" ${G.nsfw ? 'checked' : ''} onchange="setNsfw(this.checked)"> 🔞 <b>Contenu adulte</b></label> ${infoTip(`Décoché : images Civitai tout public seulement, dans les vignettes des modèles, checkpoints et LoRA comme dans les résultats de recherche, et les fichiers de la galerie marqués 🔞 sont masqués. Coché : tout est montré. Vaut pour les onglets Image et Vidéo.`)}</section>
+  <section class="card"><h1><span class="num">1</span> Modèle ${infoTip(`${isV ? 'Un modèle vidéo = un transformer de diffusion + un encodeur de texte + un VAE (qui décode les images latentes en pixels). Le launcher télécharge les trois.' : 'Tous ces modèles tournent dans le même moteur (stable-diffusion.cpp, ci-dessus).'} Choisissez un modèle, puis ses poids (checkpoint), puis d’éventuels LoRA. Il manque un modèle ? « Chercher sur Civitai », type « Modèles de base ».`)}</h1>
     <div id="gm-${kind}"></div></section>
   <section class="card"><h1><span class="num">2</span> ${isV ? 'Générer une vidéo' : 'Générer'}</h1>
     <div id="gsvc-${kind}" class="small muted"></div>
     <div class="genwrap"><div id="gf-${kind}" class="genform"></div><div id="go-${kind}" class="genout"><p class="muted">Le résultat s'affichera ici.</p></div></div></section>
-  <section class="card"><h1>Galerie <button class="link small" onclick="loadOutputs('${kind}')">↻</button></h1>
-    <p class="lead small">Chaque fichier est enregistré avec ses réglages à côté (.json). Cliquez sur une ${isV ? 'vidéo' : 'image'} pour la revoir et reprendre ses réglages ; « ☆ garder » l’affiche ici avec son prompt et ses paramètres, et la conserve dans la galerie même quand elle n’est plus parmi les 60 dernières.</p>
+  <section class="card"><h1>Galerie <button class="link small" onclick="loadOutputs('${kind}')">↻</button> ${infoTip(`Chaque fichier est enregistré avec ses réglages à côté (.json). Cliquez sur une ${isV ? 'vidéo' : 'image'} pour la revoir et reprendre ses réglages ; « ☆ garder » l’affiche ici avec son prompt et ses paramètres, et la conserve dans la galerie même quand elle n’est plus parmi les 60 dernières.`)}</h1>
     <div id="gd-${kind}" class="small"></div>
     <div id="gg-${kind}" class="gallery"></div></section>`;
 }
@@ -571,17 +567,30 @@ async function loadStorage() {
   const root = $('mode-storage');
   root.innerHTML = '<section class="card"><h1>Espace disque</h1><p class="muted">Mesure en cours…</p></section>';
   let d; try { d = await api('/api/storage'); } catch (e) { root.innerHTML = `<div class="warn-item error">${esc(e.message)}</div>`; return; }
+  const c = await api('/api/cleanup/settings').catch(() => null);
   const max = Math.max(1, ...d.groups.flatMap(g => g.items.map(i => i.size)), ...d.external.map(i => i.size));
   const row = (it) => `<div class="srow"><div><b>${esc(it.label)}</b><div class="small muted">${esc(it.note || '')}</div></div>
     <div class="sbar"><i style="width:${(it.size / max * 100).toFixed(2)}%"></i></div><div class="sval">${fmtGB(it.size)}</div>
     <div>${it.deletable && it.id ? `<button class="btn small" onclick='delStorage(${esc(JSON.stringify(it.id))}, ${esc(JSON.stringify(it.label))}, ${it.size})'>supprimer</button>` : ''}</div></div>`;
-  root.innerHTML = `<section class="card"><h1>Espace disque</h1>
-    <p class="lead">Tout ce que le launcher a installé ou téléchargé vit dans <span class="mono">${esc(d.home)}</span>. Supprimer un modèle ne casse rien : il se retélécharge d’un clic s’il vous manque plus tard.</p>
+  root.innerHTML = `<section class="card"><h1>Espace disque ${infoTip(`Tout ce que le launcher a installé ou téléchargé vit dans <span class="mono">${esc(d.home)}</span>. Supprimer un modèle ne casse rien : il se retélécharge d’un clic s’il vous manque plus tard.`)}</h1>
     <div class="stotal"><b>${fmtGB(d.total)}</b> occupés par le launcher · <b>${fmtGB(d.disk.free)}</b> libres sur ${fmtGB(d.disk.total)}</div>
     <div class="bar" style="height:12px"><div style="width:${(d.total / d.disk.total * 100).toFixed(2)}%;background:var(--acc)"></div><div style="width:${((d.disk.total - d.disk.free - d.total) / d.disk.total * 100).toFixed(2)}%;background:var(--c-system)"></div></div>
-    <div class="small muted">bleu : le launcher · gris : le reste du disque · vide : libre</div></section>` +
+    <div class="small muted">bleu : le launcher · gris : le reste du disque · vide : libre</div></section>` + (c ? cleanupCard(c) : '') +
     d.groups.map(g => `<section class="card"><h1>${esc(g.label)} <span class="muted small">${fmtGB(g.total)}</span></h1>${g.items.length ? g.items.map(row).join('') : '<p class="muted small">Rien.</p>'}</section>`).join('') +
-    `<section class="card"><h1>Hors du dossier du launcher</h1><p class="lead small">Ces fichiers ne sont pas comptés au-dessus. Les modèles de vos autres programmes sont lus en place et ne sont jamais supprimés d’ici.</p>${d.external.map(row).join('')}</section>`;
+    `<section class="card"><h1>Hors du dossier du launcher ${infoTip(`Ces fichiers ne sont pas comptés au-dessus. Les modèles de vos autres programmes sont lus en place et ne sont jamais supprimés d’ici.`)}</h1>${d.external.map(row).join('')}</section>`;
+}
+function cleanupCard(c) {
+  return `<section class="card"><h1>Ménage automatique ${infoTip(`Un modèle de texte, un modèle d’image ou de vidéo, un checkpoint ou un LoRA téléchargé par le launcher et inutilisé depuis ${c.days} jours est supprimé. Une fenêtre l’annonce ${c.notice} jours avant, avec « Garder ${c.days} jours de plus » et « Toujours garder ». Lancer un modèle ou générer avec compte comme une utilisation. Les moteurs, vos créations et les modèles des autres programmes ne sont jamais concernés.`)}</h1>
+    <label class="switch"><input type="checkbox" ${c.enabled ? 'checked' : ''} onchange="setCleanup(this.checked)"> supprimer ce qui n’a pas servi depuis ${c.days} jours (annoncé ${c.notice} jours avant)</label>
+    ${c.keep.length ? `<div class="small muted" style="margin-top:10px">Toujours gardés :</div>` + c.keep.map(k => `<div class="srow"><div><b>${esc(k.label)}</b></div><div></div><div class="sval">${fmtGB(k.size)}</div>
+      <div><button class="btn small" style="white-space:nowrap" onclick='unkeepItem(${esc(JSON.stringify(k.id))})'>ne plus garder</button></div></div>`).join('') : ''}</section>`;
+}
+async function setCleanup(on) {
+  try { await api('/api/cleanup/enable', {on}); toast(on ? 'Ménage automatique activé' : 'Ménage automatique désactivé'); } catch (e) { toast(e.message); }
+}
+async function unkeepItem(id) {
+  try { await api('/api/cleanup/unkeep', {id}); toast('Ne sera plus gardé d’office : le compte repart pour 60 jours'); } catch (e) { toast(e.message); }
+  loadStorage();
 }
 async function delStorage(id, label, size) {
   if (!confirm(`Supprimer « ${label} » (${fmtGB(size)}) ?${id === 'uvcache' ? '\nCe cache est partagé avec vos autres projets Python gérés par uv : ils retéléchargeront leurs paquets au besoin.' : ''}`)) return;
@@ -998,8 +1007,7 @@ async function loadMusic() {
   const root = $('mode-music');
   if (!root.dataset.ready) {
     root.innerHTML = `
-    <section class="card"><h1>Moteur : ACE-Step 1.5</h1>
-      <p class="lead">Modèle de musique ouvert (licence MIT) : chansons complètes avec paroles dans plus de 50 langues, de 10 s à 10 min, en quelques secondes sur une carte récente. C’est un programme Python : le launcher l’installe dans son propre environnement (via <code>uv</code>), sans toucher au reste de votre système, puis le pilote par son API.</p>
+    <section class="card"><h1>Moteur : ACE-Step 1.5 ${infoTip(`Modèle de musique ouvert (licence MIT) : chansons complètes avec paroles dans plus de 50 langues, de 10 s à 10 min, en quelques secondes sur une carte récente. C’est un programme Python : le launcher l’installe dans son propre environnement (via <code>uv</code>), sans toucher au reste de votre système, puis le pilote par son API.`)}</h1>
       <div id="music-engine"></div></section>
     <section class="card"><h1><span class="num">1</span> Composer</h1>
       <div id="gsvc-music" class="small muted"></div>

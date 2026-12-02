@@ -16,7 +16,7 @@ from pathlib import Path
 from urllib.parse import urlparse, parse_qs, unquote, quote
 
 from . import (hardware, engine, flyx, jobs, journal, models, catalog, estimate, recommend, presets, paths, agents,
-               sdcpp, music, gen_catalog, services, storage, civitai, updates, youtube, podcast)
+               sdcpp, music, gen_catalog, services, storage, civitai, updates, youtube, podcast, cleanup)
 from .server import SERVER
 
 UI_DIR = Path(__file__).resolve().parent.parent / "ui"
@@ -423,6 +423,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(sdcpp.outputs_info())
         if path == "/api/storage":
             return self._json(storage.scan())
+        if path == "/api/cleanup/settings":
+            return self._json(cleanup.settings())
+        if path == "/api/cleanup":
+            return self._json({"soon": cleanup.status(seen=True), "days": cleanup.UNUSED_DAYS})
         if path == "/api/civitai/base-prefill":
             return self._json(updates.prefill_base(q.get("model", "0"), q.get("version", "0")))
         if path == "/api/civitai/search":
@@ -607,6 +611,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True})
         if path == "/api/storage/delete":
             storage.delete(b["id"])
+            return self._json({"ok": True})
+        if path == "/api/cleanup/keep":
+            cleanup.keep(b["id"], bool(b.get("always")))
+            return self._json({"ok": True})
+        if path == "/api/cleanup/unkeep":
+            cleanup.unkeep(b["id"])
+            return self._json({"ok": True})
+        if path == "/api/cleanup/enable":
+            cleanup.set_enabled(bool(b.get("on")))
             return self._json({"ok": True})
         if path == "/api/civitai/token":
             civitai.set_token(b.get("token", ""))
@@ -936,6 +949,7 @@ def serve(port=8765, open_browser=True, host="127.0.0.1"):
               "(pare-feu) au seul proxy qui en a une, ex. le SSO YunoHost", flush=True)
     threading.Thread(target=_decharger_si_inactif, daemon=True).start()
     threading.Thread(target=_suivre_podcasts, daemon=True).start()
+    threading.Thread(target=cleanup.loop, daemon=True).start()
     if open_browser:
         threading.Timer(0.8, lambda: _open_browser(url)).start()
     import signal

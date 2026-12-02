@@ -9,11 +9,9 @@ async function loadUpdates() {
   const root = $('mode-updates');
   if (!root.dataset.ready) {
     root.innerHTML = `
-    <section class="card"><h1>Moteurs</h1>
-      <p class="lead">Les programmes qui font tourner les modèles. Une nouvelle version apporte souvent la prise en charge de nouveaux modèles : mettez-les à jour avant d’essayer un modèle récent.</p>
+    <section class="card"><h1>Moteurs ${infoTip(`Les programmes qui font tourner les modèles. Une nouvelle version apporte souvent la prise en charge de nouveaux modèles : mettez-les à jour avant d’essayer un modèle récent.`)}</h1>
       <div id="upd-engines"><p class="muted">Vérification des dernières versions…</p></div></section>
-    <section class="card"><h1>Nouvelles versions des modèles</h1>
-      <p class="lead">Le launcher cherche sur Hugging Face des versions plus récentes de vos modèles (Qwen 3.5 → 3.8, FLUX.2 → FLUX.3). <b>Mettre à jour</b> télécharge la nouvelle version (même quantification pour le texte), la met au catalogue à la place de l’ancienne, puis supprime les fichiers de l’ancienne, sauf ceux qu’un autre modèle utilise encore. Les <b>variantes</b> (même modèle, autre branche : MTP, QAT, Turbo…) sont regroupées plus bas : on peut les ajouter sans rien remplacer.</p>
+    <section class="card"><h1>Nouvelles versions des modèles ${infoTip(`Le launcher cherche sur Hugging Face des versions plus récentes de vos modèles (Qwen 3.5 → 3.8, FLUX.2 → FLUX.3). <b>Mettre à jour</b> télécharge la nouvelle version (même quantification pour le texte), la met au catalogue à la place de l’ancienne, puis supprime les fichiers de l’ancienne, sauf ceux qu’un autre modèle utilise encore. Les <b>variantes</b> (même modèle, autre branche : MTP, QAT, Turbo…) sont regroupées plus bas : on peut les ajouter sans rien remplacer.`)}</h1>
       <div class="row-inline"><button class="btn primary" id="upd-scan" onclick="scanUpdates(true)">🔍 Chercher les nouvelles versions</button><span id="upd-when" class="muted small"></span></div>
       <div id="upd-models"></div></section>
     <section class="card"><h1>Choix déjà validés</h1><div id="upd-user" class="small"></div></section>`;

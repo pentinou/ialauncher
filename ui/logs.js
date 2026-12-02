@@ -8,8 +8,7 @@ const L = {file: LS.get('logs.file', 'launcher.log'), size: -1, timer: null};
 async function loadLogs() {
   const root = $('mode-logs');
   if (!root.dataset.ready) {
-    root.innerHTML = `<section class="card"><h1>Journaux</h1>
-      <p class="lead">Ce qui se passe dans le launcher, en direct. <b>launcher.log</b> : chaque action demandée, par quelle adresse et quel appareil, les refus, les erreurs et les tâches (début, attente de leur tour, fin). Les autres : la sortie des serveurs de génération et de texte, un bloc par lancement.</p>
+    root.innerHTML = `<section class="card"><h1>Journaux ${infoTip(`Ce qui se passe dans le launcher, en direct. <b>launcher.log</b> : chaque action demandée, par quelle adresse et quel appareil, les refus, les erreurs et les tâches (début, attente de leur tour, fin). Les autres : la sortie des serveurs de génération et de texte, un bloc par lancement.`)}</h1>
       <div class="row-inline"><span id="logs-files"></span></div>
       <div class="row-inline small" style="margin-top:8px">
         <input id="logs-filter" placeholder="filtrer (ex. erreur, Android, tâche)" size="30" oninput="L.size = -1; pollLogs()">

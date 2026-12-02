@@ -5,10 +5,6 @@
 
 const Y = {status: null, item: null, asking: false};
 
-// Explication repliée derrière un « i » : elle s'affiche au survol, au toucher (téléphone) ou au clavier.
-const infoTip = (html) => `<span class="i-tip" tabindex="0" role="button" aria-label="explications"
-  onclick="this.classList.toggle('open')" onblur="this.classList.remove('open')">i<span class="i-txt">${html}</span></span>`;
-
 const ytDuree = (s) => s ? `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')}` : '';
 
 async function loadYoutube() {
