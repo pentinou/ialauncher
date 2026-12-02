@@ -193,6 +193,8 @@ def _ytdlp(args, timeout=120):
         raise RuntimeError("yt-dlp et Deno ne sont pas installés")
     cmd = [sys.executable, str(ytdlp_path()), "--no-warnings", "--no-playlist",
            "--js-runtimes", f"deno:{deno_path()}", *args]
+    if ffmpeg_bin():   # rediffusions récentes de directs : servies en m3u8, que yt-dlp assemble avec ffmpeg
+        cmd[2:2] = ["--ffmpeg-location", ffmpeg_bin()]
     r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     if r.returncode != 0 and "HTTP Error 403" in r.stderr:   # refus passager de YouTube : un 2e essai passe
         time.sleep(5)
@@ -215,7 +217,7 @@ def mp3(job, url):
         _install_ffmpeg(job)
     job.set(0.1, "téléchargement et conversion en MP3…")
     out = _ytdlp(["-x", "--audio-format", "mp3", "--audio-quality", "0", "--embed-metadata", "--embed-thumbnail",
-                  "--ffmpeg-location", ffmpeg_bin(), "--trim-filenames", "120",
+                  "--trim-filenames", "120",
                   "-o", str(mp3_dir() / "%(title)s.%(ext)s"), "--print", "after_move:filepath", url], timeout=1800)
     f = Path(out.strip().splitlines()[-1])
     return {"name": f.name, "size": f.stat().st_size}
@@ -274,6 +276,10 @@ def _parse_json3(data):
 def fetch(url):
     """Métadonnées et sous-titres de l'auteur d'une vidéo. `transcript` vaut [] s'il n'y en a pas."""
     info = json.loads(_ytdlp(["-J", "--skip-download", url]))
+    if info.get("live_status") == "is_live":
+        raise RuntimeError("vidéo en direct : relancez le résumé une fois le direct terminé")
+    if info.get("live_status") == "is_upcoming":
+        raise RuntimeError("direct pas encore commencé : relancez le résumé une fois le direct terminé")
     orig = _original_lang(info)
     meta = {k: info.get(k) for k in ("id", "title", "channel", "duration", "webpage_url")}
     meta["language"] = orig

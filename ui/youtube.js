@@ -5,13 +5,23 @@
 
 const Y = {status: null, item: null, asking: false};
 
+// Explication repliée derrière un « i » : elle s'affiche au survol, au toucher (téléphone) ou au clavier.
+const infoTip = (html) => `<span class="i-tip" tabindex="0" role="button" aria-label="explications"
+  onclick="this.classList.toggle('open')" onblur="this.classList.remove('open')">i<span class="i-txt">${html}</span></span>`;
+
 const ytDuree = (s) => s ? `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')}` : '';
 
 async function loadYoutube() {
   const root = $('mode-youtube');
   if (!root.dataset.ready) {
-    root.innerHTML = `<section class="card"><h1>Résumer une vidéo YouTube</h1>
-      <p class="lead">Collez l'adresse d'une vidéo : le launcher lit les sous-titres écrits par son auteur (pour une vidéo ni française ni anglaise, sa traduction française ou anglaise s'il en a fait une), sinon il transcrit l'audio avec Whisper — jamais les sous-titres automatiques de YouTube, trop fautifs. Le modèle de texte lancé en tire <b>l'essentiel en une phrase</b>, un point par sujet si la vidéo en aborde plusieurs. Cliquez une phrase pour l'explication détaillée ; posez vos propres questions en dessous.</p>
+    root.innerHTML = `<section class="card"><h1>Musique en MP3 ${infoTip(`Collez l'adresse d'une vidéo ou d'un titre YouTube Music : le launcher en garde le son en MP3 (titre, artiste et pochette inclus), à enregistrer sur le téléphone pour l'écouter hors ligne.`)}</h1>
+        <div class="row-inline">
+          <input id="yt-mp3-url" placeholder="https://www.youtube.com/watch?v=…" size="50" onkeydown="if(event.key==='Enter')ytMp3()">
+          <button class="btn primary" id="yt-mp3-go" onclick="ytMp3()">MP3</button>
+        </div>
+        <div id="yt-mp3-job"></div>
+        <div id="yt-mp3-list"></div></section>
+      <section class="card"><h1>Résumer une vidéo YouTube ${infoTip(`Collez l'adresse d'une vidéo : le launcher lit les sous-titres écrits par son auteur (pour une vidéo ni française ni anglaise, sa traduction française ou anglaise s'il en a fait une), sinon il transcrit l'audio avec Whisper — jamais les sous-titres automatiques de YouTube, trop fautifs. Le modèle de texte lancé en tire <b>l'essentiel en une phrase</b>, un point par sujet si la vidéo en aborde plusieurs. Cliquez une phrase pour l'explication détaillée ; posez vos propres questions en dessous.`)}</h1>
       <div id="yt-tools"></div>
       <div class="row-inline">
         <input id="yt-url" placeholder="https://www.youtube.com/watch?v=…" size="50" onkeydown="if(event.key==='Enter')ytRun()">
@@ -23,14 +33,6 @@ async function loadYoutube() {
       <div id="yt-llm" class="small"></div>
       <div id="yt-job"></div></section>
       <section class="card hidden" id="yt-result"></section>
-      <section class="card"><h1>Musique en MP3</h1>
-        <p class="lead">Collez l'adresse d'une vidéo ou d'un titre YouTube Music : le launcher en garde le son en MP3 (titre, artiste et pochette inclus), à enregistrer sur le téléphone pour l'écouter hors ligne.</p>
-        <div class="row-inline">
-          <input id="yt-mp3-url" placeholder="https://www.youtube.com/watch?v=…" size="50" onkeydown="if(event.key==='Enter')ytMp3()">
-          <button class="btn primary" id="yt-mp3-go" onclick="ytMp3()">MP3</button>
-        </div>
-        <div id="yt-mp3-job"></div>
-        <div id="yt-mp3-list"></div></section>
       <section class="card"><h1>Déjà résumées <span class="muted small" id="yt-count"></span></h1>
         <div class="row-inline small"><span class="muted">Faire le ménage :</span>
           <select id="yt-clean"><option value="7">résumés de plus de 7 jours</option><option value="30">résumés de plus de 30 jours</option><option value="0">tous les résumés</option></select>
