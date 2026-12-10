@@ -14,7 +14,7 @@ const LS = {
   get(k, d) { try { const v = localStorage.getItem('ialauncher.' + k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
   set(k, v) { try { localStorage.setItem('ialauncher.' + k, JSON.stringify(v)); } catch (e) { /* stockage indisponible */ } },
 };
-G.nsfw = LS.get('nsfw', false);   // case « Contenu adulte » : vignettes et recherche Civitai
+G.nsfw = LS.get('nsfw', false);   // contenu adulte montré (case « Masquer le contenu adulte » décochée) : vignettes et recherche Civitai
 
 // ------------------------------------------------------------------ navigation
 function showMode(m) {
@@ -44,7 +44,7 @@ function visualSkeleton(kind) {
   return `
   <section class="card"><h1>Moteur : stable-diffusion.cpp ${infoTip(`Le « llama.cpp de l'image » : même bibliothèque (ggml), mêmes fichiers GGUF quantifiés, compilé pour votre carte. Il lit aussi vos checkpoints de Stable Diffusion WebUI / Forge, sans ComfyUI ni Python. Le launcher lance <code>sd-server</code> en arrière-plan et lui envoie vos réglages.`)}</h1>
     <div id="sd-engine-${kind}"></div></section>
-  <section class="card adultbar"><label class="switch"><input type="checkbox" class="nsfw-box" ${G.nsfw ? 'checked' : ''} onchange="setNsfw(this.checked)"> 🔞 <b>Contenu adulte</b></label> ${infoTip(`Décoché : images Civitai tout public seulement, dans les vignettes des modèles, checkpoints et LoRA comme dans les résultats de recherche (les modèles classés adultes restent listés, sans image), et les fichiers de la galerie marqués 🔞 sont masqués. Coché : tout est montré. Vaut pour les onglets Image et Vidéo.`)}</section>
+  <section class="card adultbar"><label class="switch"><input type="checkbox" class="nsfw-box" ${G.nsfw ? '' : 'checked'} onchange="setNsfw(!this.checked)"> 🔞 <b>Masquer le contenu adulte</b></label> ${infoTip(`Coché : images Civitai tout public seulement, dans les vignettes des modèles, checkpoints et LoRA comme dans les résultats de recherche (les modèles classés adultes restent listés, sans image), et les images et fichiers de la galerie marqués 🔞 dans leur menu « ⋯ » sont masqués. Décoché : tout est montré. Vaut pour les onglets Image et Vidéo.`)}</section>
   <section class="card"><h1><span class="num">1</span> Modèle ${infoTip(`${isV ? 'Un modèle vidéo = un transformer de diffusion + un encodeur de texte + un VAE (qui décode les images latentes en pixels). Le launcher télécharge les trois.' : 'Tous ces modèles tournent dans le même moteur (stable-diffusion.cpp, ci-dessus).'} Choisissez un modèle, puis ses poids (checkpoint), puis d’éventuels LoRA. Il manque un modèle ? « Chercher sur Civitai », type « Modèles de base ».`)}</h1>
     <div id="gm-${kind}"></div></section>
   <section class="card"><h1><span class="num">2</span> ${isV ? 'Générer une vidéo' : 'Générer'}</h1>
@@ -131,12 +131,12 @@ function pimg(kind, info) {
 }
 const baseOf = (kind, m) => m.base || (prevF(kind, m.path) || {}).baseModel || '';
 const ckImg = (kind, m) => adultCard(kind, m.id) ? '' : m.local ? pimg(kind, prevF(kind, m.path)) : pimg(kind, prevB(kind, m.base));
-// cartes marquées 18+ à la main (menu « ⋯ ») : image masquée sans la case « Contenu adulte »
+// cartes marquées 18+ à la main (menu « ⋯ ») : image masquée avec la case « Masquer le contenu adulte »
 const adultKeys = (kind) => (G.prev[kind] || {}).adult || [];
 const adultCard = (kind, key) => !G.nsfw && adultKeys(kind).includes(key);
 function cardMenu(kind, key) {
   return `<button class="gmore" title="options" onclick="event.stopPropagation(); gMenu(this)">⋯</button>
-    <div class="gmenu hidden" onclick="event.stopPropagation()"><label title="image adulte : masquée quand la case « Contenu adulte » est décochée"><input type="checkbox" ${adultKeys(kind).includes(key) ? 'checked' : ''} data-key="${esc(key)}" onchange="setAdultCard('${kind}', this.dataset.key, this.checked)"> 🔞 image 18+</label></div>`;
+    <div class="gmenu hidden" onclick="event.stopPropagation()"><label title="image adulte : masquée quand la case « Masquer le contenu adulte » est cochée"><input type="checkbox" ${adultKeys(kind).includes(key) ? 'checked' : ''} data-key="${esc(key)}" onchange="setAdultCard('${kind}', this.dataset.key, this.checked)"> 🔞 image 18+</label></div>`;
 }
 async function setAdultCard(kind, key, adult) {
   let r; try { r = await api('/api/gen/adult-card', {key, adult}); } catch (e) { toast(e.message); return; }
@@ -472,7 +472,7 @@ function civitaiPanel(kind) {
 function civState(kind) { G.civ = G.civ || {}; return G.civ[kind] = G.civ[kind] || {}; }
 function setNsfw(v) {
   G.nsfw = v; LS.set('nsfw', v);
-  document.querySelectorAll('.nsfw-box').forEach(b => { b.checked = v; });
+  document.querySelectorAll('.nsfw-box').forEach(b => { b.checked = !v; });
   for (const k of ['image', 'video']) {
     if ($('gm-' + k) && $('gm-' + k).innerHTML) renderModels(k);
     renderCivitai(k);   // la recherche renvoie toutes les images : il suffit de redessiner
@@ -927,13 +927,13 @@ async function loadOutputs(kind, again) {
   }
   const hidden = G.nsfw ? 0 : items.filter(f => f.meta.adult).length;
   if (hidden) items = items.filter(f => !f.meta.adult);
-  box.innerHTML = (hidden ? `<p class="muted small" style="grid-column:1/-1">${hidden} fichier${hidden > 1 ? 's' : ''} marqué${hidden > 1 ? 's' : ''} 🔞 masqué${hidden > 1 ? 's' : ''} (case « Contenu adulte » décochée).</p>` : '') + (items.length ? items.map(f => {
+  box.innerHTML = (hidden ? `<p class="muted small" style="grid-column:1/-1">${hidden} fichier${hidden > 1 ? 's' : ''} marqué${hidden > 1 ? 's' : ''} 🔞 masqué${hidden > 1 ? 's' : ''} (case « Masquer le contenu adulte » cochée).</p>` : '') + (items.length ? items.map(f => {
     const n = esc(JSON.stringify(f.name)), m = f.meta;
     const th = `<div class="gthumb" onclick='viewOutput("${kind}", ${n})' title="${esc(m.prompt || '')}">${kind === 'video' ? `<video src="${f.url}" muted preload="metadata"></video>` : `<img src="${f.url}" loading="lazy">`}${m.kept ? '<span class="gstar">★</span>' : ''}
       ${m.adult ? '<span class="gbadge" title="marqué contenu adulte">🔞</span>' : ''}
       <button class="gmore" title="options" onclick="event.stopPropagation(); gMenu(this)">⋯</button>
       <div class="gmenu hidden" onclick="event.stopPropagation()">
-        <label title="contenu adulte : masqué quand la case « Contenu adulte » est décochée"><input type="checkbox" ${m.adult ? 'checked' : ''} onchange='adultOutput("${kind}", ${n}, this.checked)'> 🔞 18+</label>
+        <label title="contenu adulte : masqué quand la case « Masquer le contenu adulte » est cochée"><input type="checkbox" ${m.adult ? 'checked' : ''} onchange='adultOutput("${kind}", ${n}, this.checked)'> 🔞 18+</label>
         <button onclick='deleteOutput("${kind}", ${n})'>🗑 Supprimer</button></div></div>`;
     if (!m.kept) return th;
     return `<div class="gkept">${th}<div class="gcap small"><div class="gprompt">${esc(m.prompt || '(sans prompt)')}</div>
@@ -952,7 +952,7 @@ document.addEventListener('click', () => document.querySelectorAll('.gmenu').for
 async function adultOutput(kind, name, adult) {
   try { await api('/api/gen/outputs/adult', {kind, name, adult}); } catch (e) { toast(e.message); }
   if (adult && !G.nsfw) {
-    toast('Marqué 🔞 : masqué tant que la case « Contenu adulte » est décochée');
+    toast('Marqué 🔞 : masqué tant que la case « Masquer le contenu adulte » est cochée');
     if ($('go-' + kind).dataset.name === name) { $('go-' + kind).innerHTML = ''; $('go-' + kind).dataset.name = ''; }
   }
   loadOutputs(kind);
