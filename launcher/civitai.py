@@ -56,9 +56,10 @@ def new_bases():
     return out
 
 
-def search(query="", kind="Checkpoint", family="", sort="Most Downloaded", nsfw=False, cursor=""):
+def search(query="", kind="Checkpoint", family="", sort="Most Downloaded", cursor=""):
     """kind : Checkpoint | LORA | Base (modèles de base pas encore au catalogue) ; family : clé de
-    gen_catalog.FAMILIES, ou "" = toutes celles que le launcher sait utiliser."""
+    gen_catalog.FAMILIES, ou "" = toutes celles que le launcher sait utiliser. Tous les modèles,
+    adultes compris : l'interface masque les images selon la case « contenu adulte »."""
     bases = new_bases() if kind == "Base" else {}
     if kind == "Base" and not cursor:
         # une carte par modèle de base (son checkpoint le plus téléchargé), sinon les dérivés
@@ -70,7 +71,7 @@ def search(query="", kind="Checkpoint", family="", sort="Most Downloaded", nsfw=
         if names:
             def top(b):
                 try:
-                    items = search("", "Base1", b, sort, nsfw)["items"][:1]
+                    items = search("", "Base1", b, sort)["items"][:1]
                 except Exception:  # noqa: BLE001
                     return []
                 for i in items:     # la version faite pour ce modèle de base d'abord
@@ -83,7 +84,7 @@ def search(query="", kind="Checkpoint", family="", sort="Most Downloaded", nsfw=
     if kind == "Base1":     # le premier checkpoint d'un modèle de base donné (family = son nom Civitai)
         bases = {family: new_bases().get(family, "")}
     q = [("limit", "1" if kind == "Base1" else "24"), ("types", "Checkpoint" if kind in ("Base", "Base1") else kind),
-         ("sort", sort), ("nsfw", "true" if nsfw else "false")]
+         ("sort", sort), ("nsfw", "true")]
     if kind in ("Base", "Base1"):
         q += [("baseModels", b) for b in bases]
     else:
@@ -108,7 +109,7 @@ def search(query="", kind="Checkpoint", family="", sort="Most Downloaded", nsfw=
             versions.append({"id": v["id"], "name": v.get("name", ""), "baseModel": v.get("baseModel", ""), "family": fam,
                              "doc": bases.get(v.get("baseModel", ""), ""),
                              "files": files, "pickle_only": pickle and not files, "words": v.get("trainedWords") or [],
-                             "image": _image(v.get("images") or [], nsfw)})
+                             "images": _images(v.get("images") or [])})
         if not versions:
             continue
         out.append({"id": m["id"], "name": m["name"], "type": m["type"], "nsfw": m.get("nsfw", False),
@@ -118,15 +119,6 @@ def search(query="", kind="Checkpoint", family="", sort="Most Downloaded", nsfw=
                     "url": f"https://civitai.com/models/{m['id']}", "versions": versions,
                     "commercial": m.get("allowCommercialUse")})
     return {"items": out, "next": (d.get("metadata") or {}).get("nextCursor") or "", "has_token": bool(token())}
-
-
-def _image(images, nsfw):
-    """Première image d'aperçu (pas de vidéo), sans contenu adulte sauf demande."""
-    for im in images:
-        if im.get("type", "image") == "image" and (nsfw or (im.get("nsfwLevel") or 1) <= 1):
-            # redimensionnée côté Civitai : ne pas charger l'original de plusieurs Mo
-            return im["url"].replace("/original=true/", "/width=360/")
-    return ""
 
 
 def download_file(job, kind, info):
@@ -155,7 +147,7 @@ def download_file(job, kind, info):
         return None
     meta = {"source": "civitai", "type": kind, "name": info["model"]["name"], "version": v["name"],
             "model_id": info["model"]["id"], "version_id": v["id"], "baseModel": v["baseModel"], "family": v["family"],
-            "words": v["words"], "image": v["image"], "url": info["model"]["url"]}
+            "words": v["words"], "images": v["images"], "url": info["model"]["url"]}
     dest.with_suffix(".json").write_text(json.dumps(meta, ensure_ascii=False, indent=1))
     return {"path": str(dest)}
 
@@ -164,6 +156,7 @@ def download_file(job, kind, info):
 
 IDS_MISS_TTL = 7 * 86400        # fichier inconnu de Civitai : on réessaie au bout d'une semaine
 BASE_TTL = 7 * 86400
+CACHE_V = 2     # 2 : niveau réel des images des fichiers téléchargés depuis le launcher (avant : tout public)
 _ids_lock = threading.Lock()
 
 
@@ -205,9 +198,15 @@ def _lookup(p):
     try:
         meta = json.loads(p.with_suffix(".json").read_text())
         if meta.get("version_id"):         # téléchargé depuis le launcher : déjà décrit
+            imgs = meta.get("images")
+            if imgs is None:     # fiche plus ancienne, sans le niveau des images : le demander à Civitai
+                try:
+                    imgs = _images(download.fetch_json(f"{API}/model-versions/{meta['version_id']}", timeout=30).get("images") or [])
+                except Exception:  # noqa: BLE001
+                    return None
             return {"found": True, "name": meta.get("name", ""), "version": meta.get("version", ""),
                     "baseModel": meta.get("baseModel", ""), "family": meta.get("family") or "", "url": meta.get("url", ""),
-                    "words": meta.get("words") or [], "images": [{"url": meta["image"], "nsfw": 1}] if meta.get("image") else []}
+                    "words": meta.get("words") or [], "images": imgs}
     except (OSError, ValueError):
         pass
     size = p.stat().st_size
@@ -270,7 +269,7 @@ def previews(files, bases):
         except OSError:
             continue
         c = cache.get(f)
-        if not c or c.get("key") != [st.st_size, int(st.st_mtime)] or (not c.get("found") and now - c.get("ts", 0) > IDS_MISS_TTL):
+        if not c or c.get("v") != CACHE_V or c.get("key") != [st.st_size, int(st.st_mtime)] or (not c.get("found") and now - c.get("ts", 0) > IDS_MISS_TTL):
             todo.append(("f", f, [st.st_size, int(st.st_mtime)]))
     for b in bases:
         c = cache.get("base:" + b)
@@ -290,7 +289,7 @@ def previews(files, bases):
                 cache = {}
             for (kind, k, key), info in res:
                 if info is not None:
-                    cache[k if kind == "f" else "base:" + k] = {**info, "key": key, "ts": now}
+                    cache[k if kind == "f" else "base:" + k] = {**info, "key": key, "ts": now, "v": CACHE_V}
             _ids_file().write_text(json.dumps(cache, ensure_ascii=False))
     return {"files": {f: cache[f] for f in files if f in cache},
             "bases": {b: cache["base:" + b] for b in bases if "base:" + b in cache}}
