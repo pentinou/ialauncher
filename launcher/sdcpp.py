@@ -234,7 +234,7 @@ def _civitai_checkpoints():
                     "path": str(p), "size": p.stat().st_size, "arch": fam, "family": fam,
                     "companion": comp["id"] if comp else "", "defaults": defaults, "installed": comp_ok, "local": True,
                     "base": meta.get("baseModel", ""),
-                    "features": comp.get("features", []) if comp else [], "image": meta.get("image", ""), "url": meta.get("url", ""),
+                    "features": comp.get("features", []) if comp else [], "url": meta.get("url", ""),
                     "blurb": (f"{meta.get('baseModel', '')} — " if meta else "") + (
                         f"utilise l'encodeur de texte et le VAE de « {comp['name']} »" + ("" if comp_ok else
                         f" : téléchargez d'abord {comp['name']} dans le catalogue") if comp else "checkpoint tout-en-un")})
@@ -313,7 +313,17 @@ def previews(kind):
     ms = models(kind)
     files = [m["path"] for m in ms if m.get("local")] + [x["path"] for x in loras("")["loras"]]
     bases = sorted({m["base"] for m in ms if not m.get("local") and m.get("base")})
-    return civitai.previews(files, bases)
+    return {**civitai.previews(files, bases), "adult": engine.load_config().get("adult_cards", [])}
+
+
+def set_adult_card(key, adult):
+    """Carte (modèle, checkpoint ou LoRA) marquée 18+ dans son menu « ⋯ » : son image est masquée
+    quand la case « Contenu adulte » est décochée, quel que soit le niveau donné par Civitai."""
+    cfg = engine.load_config()
+    keys = [k for k in cfg.get("adult_cards", []) if k != key] + ([key] if adult else [])
+    cfg["adult_cards"] = keys
+    engine.save_config(cfg)
+    return {"adult": keys}
 
 
 def find(model_id):

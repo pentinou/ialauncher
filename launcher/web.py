@@ -478,7 +478,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(updates.prefill_base(q.get("model", "0"), q.get("version", "0")))
         if path == "/api/civitai/search":
             return self._json(civitai.search(q.get("q", ""), q.get("type", "Checkpoint"), q.get("family", ""),
-                                             q.get("sort", "Most Downloaded"), q.get("nsfw") == "1", q.get("cursor", "")))
+                                             q.get("sort", "Most Downloaded"), q.get("cursor", "")))
         if path == "/api/updates/engines":
             return self._json({"engines": updates.engines()})
         if path == "/api/updates/models":
@@ -687,6 +687,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True})
         if path == "/api/gen/outputs/keep":
             return self._json(sdcpp.keep_output(b["kind"], b["name"], bool(b.get("keep"))))
+        if path == "/api/gen/adult-card":
+            return self._json(sdcpp.set_adult_card(b["key"], bool(b.get("adult"))))
         if path == "/api/gen/outputs/adult":
             return self._json(sdcpp.flag_output(b["kind"], b["name"], "adult", bool(b.get("adult"))))
         if path == "/api/gen/outputs/delete":

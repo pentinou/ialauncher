@@ -44,7 +44,7 @@ function visualSkeleton(kind) {
   return `
   <section class="card"><h1>Moteur : stable-diffusion.cpp ${infoTip(`Le « llama.cpp de l'image » : même bibliothèque (ggml), mêmes fichiers GGUF quantifiés, compilé pour votre carte. Il lit aussi vos checkpoints de Stable Diffusion WebUI / Forge, sans ComfyUI ni Python. Le launcher lance <code>sd-server</code> en arrière-plan et lui envoie vos réglages.`)}</h1>
     <div id="sd-engine-${kind}"></div></section>
-  <section class="card adultbar"><label class="switch"><input type="checkbox" class="nsfw-box" ${G.nsfw ? 'checked' : ''} onchange="setNsfw(this.checked)"> 🔞 <b>Contenu adulte</b></label> ${infoTip(`Décoché : images Civitai tout public seulement, dans les vignettes des modèles, checkpoints et LoRA comme dans les résultats de recherche, et les fichiers de la galerie marqués 🔞 sont masqués. Coché : tout est montré. Vaut pour les onglets Image et Vidéo.`)}</section>
+  <section class="card adultbar"><label class="switch"><input type="checkbox" class="nsfw-box" ${G.nsfw ? 'checked' : ''} onchange="setNsfw(this.checked)"> 🔞 <b>Contenu adulte</b></label> ${infoTip(`Décoché : images Civitai tout public seulement, dans les vignettes des modèles, checkpoints et LoRA comme dans les résultats de recherche (les modèles classés adultes restent listés, sans image), et les fichiers de la galerie marqués 🔞 sont masqués. Coché : tout est montré. Vaut pour les onglets Image et Vidéo.`)}</section>
   <section class="card"><h1><span class="num">1</span> Modèle ${infoTip(`${isV ? 'Un modèle vidéo = un transformer de diffusion + un encodeur de texte + un VAE (qui décode les images latentes en pixels). Le launcher télécharge les trois.' : 'Tous ces modèles tournent dans le même moteur (stable-diffusion.cpp, ci-dessus).'} Choisissez un modèle, puis ses poids (checkpoint), puis d’éventuels LoRA. Il manque un modèle ? « Chercher sur Civitai », type « Modèles de base ».`)}</h1>
     <div id="gm-${kind}"></div></section>
   <section class="card"><h1><span class="num">2</span> ${isV ? 'Générer une vidéo' : 'Générer'}</h1>
@@ -130,7 +130,19 @@ function pimg(kind, info) {
   return im ? im.url : '';
 }
 const baseOf = (kind, m) => m.base || (prevF(kind, m.path) || {}).baseModel || '';
-const ckImg = (kind, m) => m.local ? (m.image || pimg(kind, prevF(kind, m.path))) : pimg(kind, prevB(kind, m.base));
+const ckImg = (kind, m) => adultCard(kind, m.id) ? '' : m.local ? pimg(kind, prevF(kind, m.path)) : pimg(kind, prevB(kind, m.base));
+// cartes marquées 18+ à la main (menu « ⋯ ») : image masquée sans la case « Contenu adulte »
+const adultKeys = (kind) => (G.prev[kind] || {}).adult || [];
+const adultCard = (kind, key) => !G.nsfw && adultKeys(kind).includes(key);
+function cardMenu(kind, key) {
+  return `<button class="gmore" title="options" onclick="event.stopPropagation(); gMenu(this)">⋯</button>
+    <div class="gmenu hidden" onclick="event.stopPropagation()"><label title="image adulte : masquée quand la case « Contenu adulte » est décochée"><input type="checkbox" ${adultKeys(kind).includes(key) ? 'checked' : ''} data-key="${esc(key)}" onchange="setAdultCard('${kind}', this.dataset.key, this.checked)"> 🔞 image 18+</label></div>`;
+}
+async function setAdultCard(kind, key, adult) {
+  let r; try { r = await api('/api/gen/adult-card', {key, adult}); } catch (e) { toast(e.message); return; }
+  for (const k of ['image', 'video']) if (G.prev[k]) G.prev[k].adult = r.adult;
+  renderModels(kind);
+}
 
 // Arborescence en trois niveaux : modèle (famille) → checkpoint (les poids utilisés) → LoRA.
 // Un checkpoint Civitai ou de la WebUI se range sous le modèle dont il dérive ; un LoRA vaut
@@ -186,8 +198,9 @@ function renderModels(kind) {
     const state = e ? (e.installed ? `<span class="badge ok">✓ téléchargé</span> <span class="muted small">${fmtGB(e.size)}</span>`
       : `<button class="btn primary small" onclick="event.stopPropagation();downloadGenModel('${kind}','${e.id}')">⬇ Télécharger ${fmtGB(e.missing)}</button>`)
       : `<span class="muted small">${ck.length} checkpoint${ck.length > 1 ? 's' : ''} sur ce PC</span>`;
-    const img = e ? ckImg(kind, e) : ck.map(m => ckImg(kind, m)).find(Boolean);
+    const img = adultCard(kind, n.key) ? '' : e ? ckImg(kind, e) : ck.map(m => ckImg(kind, m)).find(Boolean);
     return `<div class="mcard ${n.key === cur.key ? 'sel' : ''} ${(e ? e.installed : nInst) ? '' : 'dim'}" data-key="${esc(n.key)}" onclick="pickNode('${kind}', this.dataset.key)">
+      ${cardMenu(kind, n.key)}
       <div class="mimg">${img ? `<img src="${esc(img)}" loading="lazy" alt="">` : `<span>${esc(n.name.slice(0, 2))}</span>`}</div>
       <div class="n">${esc(n.name)}${e ? ` <span class="badge">${esc(e.license)}</span>` : ''}${e && e.added ? ` <span class="badge acc" title="ajouté ou validé dans l’onglet Mises à jour / Civitai">nouveau · ${esc(e.added)}</span>` : ''}</div>
       ${e ? `<div class="s">${e.tags.map(t => `<span class="badge" title="${esc((G.tags || {})[t] || '')}">${esc(t)}</span>`).join('')}</div>` : ''}
@@ -207,6 +220,7 @@ function renderModels(kind) {
   h += items.length ? carHtml('ckcar-' + kind, items.map(m => {
     const official = !m.local, on = sel && sel.id === m.id, pv = official ? null : prevF(kind, m.path), img = ckImg(kind, m), base = baseOf(kind, m);
     return `<div class="mcard ck ${on ? 'sel' : ''} ${m.installed ? '' : 'dim'}" data-id="${esc(m.id)}" onclick="pickCkpt('${kind}', this.dataset.id)" title="${esc((m.path || '') + (m.blurb ? '\n' + m.blurb : ''))}">
+      ${cardMenu(kind, m.id)}
       <div class="mimg">${img ? `<img src="${esc(img)}" loading="lazy" alt="">` : `<span>${official ? '★' : '◆'}</span>`}</div>
       <div class="n">${official ? 'Poids d’origine' : esc(m.name)}${m.version ? ` <span class="muted small">${esc(m.version)}</span>` : ''}</div>
       ${pv && pv.found && m.source !== 'Civitai' ? `<div class="small muted">Civitai : <a href="${esc(pv.url)}" target="_blank" onclick="event.stopPropagation()">${esc(pv.name)}${pv.version ? ' · ' + esc(pv.version) : ''} ↗</a></div>` : ''}
@@ -382,8 +396,9 @@ function renderLoras(kind) {
   const other = all.filter(x => !fam || x.family !== fam);
   const prompt = (G.form[kind] || {}).prompt || '';
   const card = (x, dim) => {
-    const img = pimg(kind, x.pv);
+    const img = adultCard(kind, 'lora:' + x.path) ? '' : pimg(kind, x.pv);
     return `<div class="mcard ck ${prompt.includes('<lora:' + x.name + ':') ? 'sel' : ''} ${dim ? 'dim' : ''}" data-lora="${esc(x.name)}" onclick="toggleLora('${kind}', ${x.i})" title="${esc(x.path)}">
+      ${cardMenu(kind, 'lora:' + x.path)}
       <div class="mimg">${img ? `<img src="${esc(img)}" loading="lazy" alt="">` : '<span>◇</span>'}</div>
       <div class="n">${esc(x.pv.found ? x.pv.name : x.name)}</div>
       ${x.pv.found && x.pv.url ? `<div class="small muted">Civitai : <a href="${esc(x.pv.url)}" target="_blank" onclick="event.stopPropagation()">${x.pv.version ? esc(x.pv.version) : 'fiche'} ↗</a></div>` : ''}
@@ -460,7 +475,7 @@ function setNsfw(v) {
   document.querySelectorAll('.nsfw-box').forEach(b => { b.checked = v; });
   for (const k of ['image', 'video']) {
     if ($('gm-' + k) && $('gm-' + k).innerHTML) renderModels(k);
-    if (civState(k).items && civState(k).items.length) civSearch(k);   // relancer avec le nouveau filtre
+    renderCivitai(k);   // la recherche renvoie toutes les images : il suffit de redessiner
     if (G['out_' + k]) loadOutputs(k);
     const shown = $('go-' + k) && (G['out_' + k] || []).find(f => f.name === $('go-' + k).dataset.name);
     if (!v && shown && shown.meta.adult) { $('go-' + k).innerHTML = ''; $('go-' + k).dataset.name = ''; }
@@ -472,7 +487,7 @@ async function civSearch(kind, more) {
     sort: $('civs-' + kind).value, items: [], next: ''});
   $('civr-' + kind).insertAdjacentHTML('beforeend', '<p class="muted small" id="civwait">Recherche sur Civitai… (quelques secondes)</p>');
   try {
-    const r = await api(`/api/civitai/search?q=${encodeURIComponent(c.q)}&type=${c.type}&family=${c.type === 'Base' ? kind : c.family}&sort=${encodeURIComponent(c.sort)}&nsfw=${G.nsfw ? 1 : 0}&cursor=${more ? c.next : ''}`);
+    const r = await api(`/api/civitai/search?q=${encodeURIComponent(c.q)}&type=${c.type}&family=${c.type === 'Base' ? kind : c.family}&sort=${encodeURIComponent(c.sort)}&cursor=${more ? c.next : ''}`);
     c.items = (c.items || []).concat(r.items); c.next = r.next; c.hasToken = r.has_token;
   } catch (e) { toast('Civitai : ' + e.message, 6000); }
   renderCivitai(kind);
@@ -481,9 +496,9 @@ function renderCivitai(kind) {
   const c = G.civ && G.civ[kind]; const box = $('civr-' + kind); if (!box || !c || !c.items) return;
   $('civtok-' + kind).innerHTML = c.hasToken ? '' : `<div class="warn-item info small">Civitai exige un compte (gratuit) pour télécharger : créez une clé sur <a href="https://civitai.com/user/account" target="_blank">civitai.com/user/account</a> → « API Keys », puis collez-la ici : <input type="password" id="civkey-${kind}" size="30"> <button class="btn small" onclick="civSaveToken('${kind}')">enregistrer</button> <span class="muted">(gardée dans ~/.ialauncher/config.json)</span></div>`;
   box.innerHTML = (c.items.length ? '<div class="civgrid">' + c.items.map((m, i) => {
-    const vi = m._v || 0, v = m.versions[vi], f = v.files.find(x => x.id === m._f) || v.files.find(x => x.primary) || v.files[0];
+    const vi = m._v || 0, v = m.versions[vi], f = v.files.find(x => x.id === m._f) || v.files.find(x => x.primary) || v.files[0], img = pimg(kind, v);
     return `<div class="mitem civitem">
-      ${v.image ? `<img src="${esc(v.image)}" loading="lazy">` : '<div class="noimg">pas d’aperçu</div>'}
+      ${img ? `<img src="${esc(img)}" loading="lazy">` : `<div class="noimg">${v.images.length ? 'aperçu adulte masqué' : 'pas d’aperçu'}</div>`}
       <div class="n">${c.type === 'Base' ? `${esc(v.baseModel)} <span class="muted small">— le plus téléchargé : <a href="${esc(m.url)}" target="_blank">${esc(m.name)}</a></span>` : `<a href="${esc(m.url)}" target="_blank">${esc(m.name)}</a>`}</div>
       <div class="s"><span class="badge acc">${esc(v.baseModel)}</span><span>⬇ ${fmtN(m.downloads)}</span><span>par ${esc(m.creator)}</span>${m.nsfw ? '<span class="badge warn">adulte</span>' : ''}</div>
       ${m.versions.length > 1 ? `<select onchange="civPick('${kind}',${i},'v',+this.value)">${m.versions.map((x, j) => `<option value="${j}" ${j === vi ? 'selected' : ''}>${esc(x.name)} (${esc(x.baseModel)})</option>`).join('')}</select>` : `<div class="small muted">${esc(v.name)}</div>`}
