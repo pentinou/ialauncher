@@ -1,4 +1,5 @@
 """Téléchargement HTTP avec reprise, en bibliothèque standard uniquement."""
+import http.client
 import os
 import time
 import urllib.request
@@ -35,9 +36,38 @@ def content_length(url, timeout=30):
         return int(r.headers.get("Content-Length") or 0)
 
 
-def download(url, dest, job=None, expected_size=None, label=""):
+class Interrupted(RuntimeError):
+    """Connexion terminée avant la fin du fichier : le .part est gardé pour reprendre."""
+
+
+def download(url, dest, job=None, expected_size=None, label="", tries=5):
     """Télécharge url vers dest (fichier .part puis renommage). Reprend un .part
-    existant. job.set() est appelé avec la progression ; job.cancel_requested arrête."""
+    existant. job.set() est appelé avec la progression ; job.cancel_requested arrête.
+    Une coupure réseau en cours de route est reprise là où elle s'est arrêtée (les gros
+    fichiers de Civitai en subissent souvent) ; abandon après `tries` coupures de suite
+    sans aucun octet reçu."""
+    part = dest + ".part"
+    fails = 0
+    while True:
+        before = os.path.getsize(part) if os.path.exists(part) else 0
+        try:
+            return _download_once(url, dest, job, expected_size, label)
+        except urllib.error.HTTPError as e:
+            if e.code < 500:
+                raise
+            err = e
+        except (Interrupted, OSError, http.client.HTTPException) as e:
+            err = e
+        after = os.path.getsize(part) if os.path.exists(part) else 0
+        fails = 0 if after > before else fails + 1
+        if fails >= tries or (job and job.cancel_requested):
+            raise err
+        if job:
+            job.set(None, f"{label} connexion coupée ({err}), reprise dans 10 s…")
+        time.sleep(10)
+
+
+def _download_once(url, dest, job, expected_size, label):
     part = dest + ".part"
     have = os.path.getsize(part) if os.path.exists(part) else 0
     headers = {"User-Agent": UA}
@@ -81,7 +111,7 @@ def download(url, dest, job=None, expected_size=None, label=""):
                     job.bytes_done = done
                     last = now
     if total and done < total:
-        raise RuntimeError(f"téléchargement incomplet ({done} / {total} octets)")
+        raise Interrupted(f"téléchargement incomplet ({done} / {total} octets)")
     got = os.path.getsize(part)
     if total and got != total:
         # un autre téléchargement écrivait dans le même fichier : il est inutilisable
