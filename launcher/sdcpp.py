@@ -321,7 +321,7 @@ def previews(kind):
 
 def set_adult_card(key, adult):
     """Carte (modèle, checkpoint ou LoRA) marquée 18+ dans son menu « ⋯ » : son image est masquée
-    quand la case « Contenu adulte » est décochée, quel que soit le niveau donné par Civitai."""
+    quand la case « Masquer le contenu adulte » est cochée, quel que soit le niveau donné par Civitai."""
     cfg = engine.load_config()
     keys = [k for k in cfg.get("adult_cards", []) if k != key] + ([key] if adult else [])
     cfg["adult_cards"] = keys
@@ -873,7 +873,7 @@ def keep_output(kind, name, keep):
 
 def flag_output(kind, name, flag, on):
     """Pose ou retire une marque dans les réglages enregistrés d'un fichier : « kept » (gardé),
-    « adult » (contenu adulte : masqué quand la case Contenu adulte est décochée)."""
+    « adult » (contenu adulte : masqué quand la case Masquer le contenu adulte est cochée)."""
     p = _output_path(kind, name)
     if not p.is_file():
         raise RuntimeError("fichier introuvable")
