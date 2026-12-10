@@ -129,20 +129,30 @@ def download_file(job, kind, info):
                            "(civitai.com/user/account → API Keys), collez-la dans le launcher")
     v = info["version"]
     f = next(x for x in v["files"] if x["id"] == info["file"])
+    name = _file_name(info["model"]["id"], v["id"], f)
     d = paths.diffusion_dir() / ("loras" if kind == "LORA" else "checkpoints")
     d.mkdir(parents=True, exist_ok=True)
     free = shutil.disk_usage(d).free
     if f["size"] > free - 2e9:
         raise RuntimeError(f"pas assez de place : {f['size'] / 1e9:.1f} Go à télécharger, {free / 1e9:.1f} Go libres")
-    dest = d / f["name"]
+    dest = d / name
+    if dest.exists():
+        raise RuntimeError(f"« {name} » est déjà dans {d}")
+    with _running_lock:
+        if dest in _running:
+            raise RuntimeError(f"« {name} » est déjà en cours de téléchargement")
+        _running.add(dest)
     url = f["url"] + ("&" if "?" in f["url"] else "?") + "token=" + urllib.parse.quote(t)
     try:
-        download.download(url, str(dest), job, f["size"] or None, f["name"] + " —")
+        download.download(url, str(dest), job, f["size"] or None, name + " —")
     except urllib.error.HTTPError as e:
         if e.code in (401, 403):
             raise RuntimeError("Civitai refuse le téléchargement : clé API invalide, ou modèle réservé "
                                "(accès anticipé payant, contenu restreint)") from None
         raise
+    finally:
+        with _running_lock:
+            _running.discard(dest)
     if job.cancel_requested:
         return None
     meta = {"source": "civitai", "type": kind, "name": info["model"]["name"], "version": v["name"],
@@ -152,12 +162,26 @@ def download_file(job, kind, info):
     return {"path": str(dest)}
 
 
+def _file_name(model_id, version_id, f):
+    """Vrai nom du fichier : la recherche de Civitai en donne souvent un générique
+    (« Checkpoint.safetensors » pour beaucoup de modèles), qui mélangerait leurs téléchargements.
+    La fiche du modèle a le bon ; à défaut, le nom générique préfixé du n° de version."""
+    try:
+        m = download.fetch_json(f"{API}/models/{model_id}", timeout=30)
+        name = next(x["name"] for v in m.get("modelVersions", []) for x in v.get("files", []) if x["id"] == f["id"])
+    except Exception:  # noqa: BLE001
+        name = f"{version_id}_{f['name']}"
+    return Path(name).name
+
+
 # ---------------------------------------------------------------- aperçus de l'arborescence
 
 IDS_MISS_TTL = 7 * 86400        # fichier inconnu de Civitai : on réessaie au bout d'une semaine
 BASE_TTL = 7 * 86400
 CACHE_V = 2     # 2 : niveau réel des images des fichiers téléchargés depuis le launcher (avant : tout public)
 _ids_lock = threading.Lock()
+_running = set()                # fichiers en cours de téléchargement
+_running_lock = threading.Lock()
 
 
 def _ids_file():
