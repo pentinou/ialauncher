@@ -172,6 +172,8 @@ def _llm_for_youtube(job, need=0):
         if not m:
             raise RuntimeError("aucun modèle des résumés choisi (menu « Modèle » de l'onglet YouTube)")
         job.set(detail=f"chargement du modèle {m['name']}…")
+        if services.claim_gpu("llama"):   # carte libérée AVANT l'estimation, qui lit la VRAM libre
+            time.sleep(3)
         p, _, hw, cfg = _estimate_ctx({"id": mid}, {})
         cfg = recommend.recommend(p, hw, "balanced", _draft_profile(cfg), cfg)["cfg"]
         for k in ("mmproj_size", "model_present", "models_dir_bytes"):
@@ -180,7 +182,6 @@ def _llm_for_youtube(job, need=0):
         # Pas de MTP ici : à 64k, Whisper (lancé sans libérer la carte) n'aurait plus la
         # place, et un résumé génère trop peu de jetons pour que le gain compte.
         cfg["spec_type"] = "none"
-        services.claim_gpu("llama")
         SERVER.start(cfg, m)
     while SERVER.state == "starting":
         if job.cancel_requested:
