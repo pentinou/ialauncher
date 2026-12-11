@@ -39,7 +39,11 @@ input[type=range]{width:100%;padding:0}
 .stat-s{font-size:11px;color:var(--muted)}
 .notes{font-size:12px;color:var(--warn);margin-top:6px;white-space:pre-line}
 .presets .preset{display:flex;justify-content:space-between;align-items:center;padding:6px 8px;border:1px solid var(--line);border-radius:8px;margin-bottom:6px;cursor:pointer}
-.presets .preset:hover{border-color:var(--acc)}.presets .preset small{color:var(--muted);display:block}
+.presets .preset:hover{border-color:var(--acc)}
+.sjob{padding:6px 8px;border:1px solid var(--line);border-radius:8px;margin-bottom:6px;cursor:pointer;background:var(--card)}
+.sjob:hover{border-color:var(--acc)}.sjob .progress{height:5px;margin:4px 0}
+.sjob-h{display:flex;justify-content:space-between;gap:6px}.sjob-h span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sjob-d{overflow-wrap:anywhere}.sjob.fin{padding:3px 8px;border-style:dashed;background:none}.sjob.fin.error .sjob-h span:first-child{color:var(--err)}.presets .preset small{color:var(--muted);display:block}
 /* engine */
 .plan{display:grid;grid-template-columns:1fr auto;gap:12px;align-items:center;background:var(--card2);border-radius:10px;padding:12px}
 .progress{height:10px;background:var(--bg);border-radius:5px;overflow:hidden;margin:6px 0}.progress>div{height:100%;background:var(--acc);transition:width .3s}

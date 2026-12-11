@@ -182,6 +182,35 @@ function jobAhead(a) {
 }
 async function cancelJob(id) { await api(`/api/jobs/${id}/cancel`, {}); }
 
+// barre de gauche : toutes les tâches, tous onglets confondus ; un clic ouvre l'onglet concerné
+const JOB_TAB = {engine: 'text', download: 'text', analyze: 'text', flyx: 'text', 'gen-download': 'image', 'sd-engine': 'image',
+  'music-install': 'music', youtube: 'youtube', 'youtube-install': 'youtube', 'youtube-mp3': 'youtube',
+  podcast: 'podcasts', 'podcast-ask': 'podcasts', 'podcast-import': 'podcasts', hermes: 'hermes'};
+const TAB_ICON = {text: '💬', image: '🖼', video: '🎬', music: '🎵', youtube: '▶', podcasts: '🎙', hermes: '☤'};
+function jobTab(j) {
+  if (j.kind !== 'gen') return JOB_TAB[j.kind] || '';
+  return j.label.startsWith('Vidéo') ? 'video' : j.label.startsWith('Musique') ? 'music' : 'image';
+}
+async function refreshSideJobs() {
+  let jobs; try { jobs = await api('/api/jobs?light=1'); } catch (e) { return; }
+  const run = jobs.filter(j => j.state === 'running').sort((a, b) => a.seq - b.seq);
+  const fin = jobs.filter(j => j.state !== 'running').slice(0, 8);
+  const ago = (s) => s < 60 ? 'à l’instant' : s < 3600 ? `il y a ${Math.round(s / 60)} min` : `il y a ${Math.round(s / 3600)} h`;
+  const head = (j) => { const t = jobTab(j); return { t, open: t ? `onclick="showMode('${t}')"` : '', ico: TAB_ICON[t] || '⚙' }; };
+  $('jobs-count').textContent = run.length ? `· ${run.length} en cours` : '';
+  $('side-jobs').innerHTML = (run.length ? run.map(j => {
+    const h = head(j), pct = Math.round(j.progress * 100), wait = j.ahead && j.ahead.length;
+    return `<div class="sjob" ${h.open} title="${esc(j.label + (j.detail ? '\n' + j.detail : ''))}">
+      <div class="sjob-h"><span>${h.ico} ${esc(j.label)}</span><span class="stat-v">${wait ? 'en attente' : pct + ' %'}</span></div>
+      <div class="progress"><div style="width:${pct}%"></div></div>
+      <div class="stat-s"><span class="sjob-d">${esc(j.detail)}</span> <button class="link" onclick="event.stopPropagation(); cancelJob('${j.id}')">annuler</button></div></div>`;
+  }).join('') : '<p class="muted">Aucune tâche en cours.</p>') + fin.map(j => {
+    const h = head(j), st = {done: '✓', error: '✗', cancelled: '⊘'}[j.state] || '';
+    return `<div class="sjob fin ${j.state}" ${h.open} title="${esc(j.label + (j.error ? '\n' + j.error : ''))}">
+      <div class="sjob-h"><span>${st} ${h.ico} ${esc(j.label)}</span><span class="muted">${j.ended_ago != null ? ago(j.ended_ago) : ''}</span></div></div>`;
+  }).join('');
+}
+
 // ------------------------------------------------------------------ modèles
 function showTab(name) {
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === name));
@@ -858,6 +887,7 @@ async function keepItem(btn, always) {
     refreshAgents();
     checkCleanup();
     setInterval(liveTick, 3000);
+    refreshSideJobs(); setInterval(refreshSideJobs, 3000);
     // reprend les tâches en cours (ex. compilation lancée avant un rechargement de page)
     const jobs = await api('/api/jobs');
     for (const j of jobs.filter(j => j.state === 'running' && ['engine', 'download', 'analyze'].includes(j.kind))) watchJob(j.id, j.kind === 'engine' ? 'engine-job' : 'dl-job', j.kind === 'engine' ? refreshEngine : refreshModels);
