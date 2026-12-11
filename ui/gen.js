@@ -45,7 +45,7 @@ function visualSkeleton(kind) {
   <section class="card"><h1>Moteur : stable-diffusion.cpp ${infoTip(`Le « llama.cpp de l'image » : même bibliothèque (ggml), mêmes fichiers GGUF quantifiés, compilé pour votre carte. Il lit aussi vos checkpoints de Stable Diffusion WebUI / Forge, sans ComfyUI ni Python. Le launcher lance <code>sd-server</code> en arrière-plan et lui envoie vos réglages.`)}</h1>
     <div id="sd-engine-${kind}"></div></section>
   <section class="card adultbar"><label class="switch"><input type="checkbox" class="nsfw-box" ${G.nsfw ? '' : 'checked'} onchange="setNsfw(!this.checked)"> 🔞 <b>Masquer le contenu adulte</b></label> ${infoTip(`Coché : images Civitai tout public seulement, dans les vignettes des modèles, checkpoints et LoRA comme dans les résultats de recherche (les modèles classés adultes restent listés, sans image), et les images et fichiers de la galerie marqués 🔞 dans leur menu « ⋯ » sont masqués. Décoché : tout est montré. Vaut pour les onglets Image et Vidéo.`)}</section>
-  <section class="card"><h1><span class="num">1</span> Modèle ${infoTip(`${isV ? 'Un modèle vidéo = un transformer de diffusion + un encodeur de texte + un VAE (qui décode les images latentes en pixels). Le launcher télécharge les trois.' : 'Tous ces modèles tournent dans le même moteur (stable-diffusion.cpp, ci-dessus).'} Choisissez un modèle, puis ses poids (checkpoint), puis d’éventuels LoRA. Il manque un modèle ? « Chercher sur Civitai », type « Modèles de base ».`)}</h1>
+  <section class="card"><h1><span class="num">1</span> Modèle ${infoTip(`${isV ? 'Un modèle vidéo = un transformer de diffusion + un encodeur de texte + un VAE (qui décode les images latentes en pixels). Le launcher télécharge les trois.' : 'Tous ces modèles tournent dans le même moteur (stable-diffusion.cpp, ci-dessus).'} Choisissez une famille (l’architecture : ce dont le moteur a besoin pour charger les poids), puis ses poids (checkpoint), puis d’éventuels LoRA. Sur Civitai, le « modèle de base » (Pony, Illustrious…) est une lignée de checkpoints au sein d’une famille : Illustrious, par exemple, est un checkpoint SDXL dont beaucoup d’autres dérivent. Il manque un modèle ? « Chercher sur Civitai », type « Modèles de base ».`)}</h1>
     <div id="gm-${kind}"></div></section>
   <section class="card"><h1><span class="num">2</span> ${isV ? 'Générer une vidéo' : 'Générer'}</h1>
     <div id="gsvc-${kind}" class="small muted"></div>
@@ -210,14 +210,14 @@ function renderModels(kind) {
       ${e ? `<div id="gdl-${e.id}" onclick="event.stopPropagation()"></div>` : ''}
     </div>`;
   };
-  let h = `<div class="tpanel"><div class="thead"><span class="tstep">niveau 1</span><b>Modèle</b><span class="muted small">${nodes.length} familles · ← → pour parcourir</span></div>
+  let h = `<div class="tpanel"><div class="thead"><span class="tstep">niveau 1</span><b>Famille (architecture)</b><span class="muted small">${nodes.length} familles · ← → pour parcourir</span></div>
     ${carHtml('car-' + kind, nodes.map(card).join(''), `scrollCar('car-${kind}'`)}</div>`;
   // niveau 2 : checkpoints du modèle choisi
   const items = (cur.entry ? [cur.entry] : []).concat(nodeCkpts(kind, cur));
   const civFam = fam.civitai && fam.civitai.length && G.families[cur.family] ? cur.family : '';
   h += `<div class="tpanel"><div class="thead"><span class="tstep">niveau 2</span><b>Checkpoint</b><span class="muted small">de ${esc(cur.name)} — les poids utilisés pour générer${cur.entry ? ' : ceux d’origine, ou une version retravaillée par la communauté' : ''}</span>
     ${civFam && kind === 'image' ? `<button class="link small tact" onclick="civOpen('${kind}','Checkpoint','${civFam}')">🔎 chercher des checkpoints ${esc(fam.label)} sur Civitai</button>` : ''}</div>`;
-  h += items.length ? carHtml('ckcar-' + kind, items.map(m => {
+  const ckCard = (m) => {
     const official = !m.local, on = sel && sel.id === m.id, pv = official ? null : prevF(kind, m.path), img = ckImg(kind, m), base = baseOf(kind, m);
     return `<div class="mcard ck ${on ? 'sel' : ''} ${m.installed ? '' : 'dim'}" data-id="${esc(m.id)}" onclick="pickCkpt('${kind}', this.dataset.id)" title="${esc((m.path || '') + (m.blurb ? '\n' + m.blurb : ''))}">
       ${cardMenu(kind, m.id)}
@@ -225,10 +225,17 @@ function renderModels(kind) {
       <div class="n">${official ? 'Poids d’origine' : esc(m.name)}${m.version ? ` <span class="muted small">${esc(m.version)}</span>` : ''}</div>
       ${pv && pv.found && m.source !== 'Civitai' ? `<div class="small muted">Civitai : <a href="${esc(pv.url)}" target="_blank" onclick="event.stopPropagation()">${esc(pv.name)}${pv.version ? ' · ' + esc(pv.version) : ''} ↗</a></div>` : ''}
       <div class="s">${base ? `<span class="badge acc">${esc(base)}</span>` : ''}<span>${fmtGB(m.size)}</span><span>${official ? esc(m.name) : esc(m.source)}</span></div>
-      ${m.installed ? '' : `<div><span class="badge warn">${official ? 'à télécharger (carte du modèle)' : 'modèle de base manquant'}</span></div>`}
+      ${m.installed ? '' : `<div><span class="badge warn">${official ? 'à télécharger (carte de la famille)' : 'modèle de base manquant'}</span></div>`}
       ${official ? `<details class="small muted mfoot" onclick="event.stopPropagation()"><summary>fichiers</summary>${m.files.map(f => `<div>${f.present ? '✓' : '·'} ${esc(f.label)} : <span class="mono">${esc(f.path.split('/').pop())}</span> (${fmtGB(f.size)})</div>`).join('')}</details>` : ''}
     </div>`;
-  }).join(''), `scrollCar('ckcar-${kind}'`) : '<p class="muted small">Aucun checkpoint de cette famille pour l’instant.</p>';
+  };
+  // rangés par lignée Civitai (SDXL, Pony, Illustrious…) quand la famille en mélange plusieurs ; inconnue en dernier
+  const lines = {};
+  items.forEach(m => (lines[baseOf(kind, m)] = lines[baseOf(kind, m)] || []).push(m));
+  const lkeys = Object.keys(lines).sort((a, b) => (a === '') - (b === ''));
+  const ckCards = lkeys.length > 1 ? lkeys.map(b => `<div class="cardsep">${b ? 'lignée ' + esc(b) : 'lignée inconnue'}</div>` + lines[b].map(ckCard).join('')).join('')
+    : items.map(ckCard).join('');
+  h += items.length ? carHtml('ckcar-' + kind, ckCards, `scrollCar('ckcar-${kind}'`) : '<p class="muted small">Aucun checkpoint de cette famille pour l’instant.</p>';
   h += '</div>';
   // niveau 3 : LoRA
   h += `<div class="tpanel"><div class="thead"><span class="tstep">niveau 3</span><b>LoRA</b><span class="muted small" id="glorah-${kind}"></span>
