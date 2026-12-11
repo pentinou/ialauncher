@@ -407,7 +407,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/flyx":
             return self._json(flyx.status())
         if path == "/api/jobs":
-            return self._json([j.to_dict() for j in jobs.all_jobs()[:20]])
+            # toutes les tâches en cours (une rafale de requêtes Hermes ne les cache pas), puis les 20 dernières finies
+            lst = jobs.all_jobs()
+            out = [j.to_dict() for j in lst if j.state == "running"] + [j.to_dict() for j in lst if j.state != "running"][:20]
+            if q.get("light"):      # liste de la barre de gauche : sans les journaux
+                for d in out:
+                    d.pop("log")
+            return self._json(out)
         if path == "/api/logs":
             return self._json(journal.files())
         if path.startswith("/api/logs/"):

@@ -28,6 +28,7 @@ class Job:
         self.error = ""
         self.log = []
         self.started = time.time()
+        self.ended = None
         self.cancel_requested = False
         self.queue = None           # file d'attente partagée (ex. « gen » : une génération à la fois)
         self.seq = next(_seq)
@@ -48,7 +49,8 @@ class Job:
     def to_dict(self):
         d = {"id": self.id, "kind": self.kind, "label": self.label, "state": self.state,
              "progress": self.progress, "detail": self.detail, "error": self.error,
-             "result": self.result, "log": self.log[-60:], "elapsed": time.time() - self.started, "seq": self.seq}
+             "result": self.result, "log": self.log[-60:], "elapsed": time.time() - self.started, "seq": self.seq,
+             "ended_ago": time.time() - self.ended if self.ended else None}
         if self.state == "running" and self.queue:
             # ce qui passe avant cette tâche dans sa file : celle en cours, puis celles en attente
             d["ahead"] = [{"label": j.label, "who": j.who, "progress": j.progress, "active": not ahead(j)}
@@ -89,6 +91,7 @@ def start(kind, label, fn, queue=None, who=""):
                 job.logline(traceback.format_exc())
                 journal.log(f"tâche {job.id} {'annulée' if job.cancel_requested else 'en erreur : ' + job.error}")
             job.active = False
+            job.ended = time.time()
             return
     threading.Thread(target=run, daemon=True).start()
     return job
