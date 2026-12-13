@@ -110,8 +110,8 @@ def write_model_paths():
     """ComfyUI lit les modèles du launcher sur place (il cherche dans les sous-dossiers)."""
     diff = paths.diffusion_dir()
     lines = ["ialauncher:", f"    base_path: {diff}"]
-    for cat, sub in (("checkpoints", "checkpoints"), ("loras", "loras"), ("diffusion_models", "."),
-                     ("unet", "."), ("text_encoders", "."), ("clip", "."), ("vae", ".")):
+    for cat, sub in (("checkpoints", "checkpoints"), ("loras", "|\n        loras\n        lightx2v__Wan2.2-Distill-Loras"),
+                     ("diffusion_models", "."), ("unet", "."), ("text_encoders", "."), ("clip", "."), ("vae", ".")):
         lines.append(f"    {cat}: {sub}")
     (app_dir() / "extra_model_paths.yaml").write_text("\n".join(lines) + "\n")
 
@@ -223,11 +223,24 @@ WAN14B_I2V = dict(WAN14B, high="QuantStack__Wan2.2-I2V-A14B-GGUF/Wan2.2-I2V-A14B
                   low="QuantStack__Wan2.2-I2V-A14B-GGUF/Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf")
 
 
+def lightning(image):
+    """Entrée du catalogue des LoRA Lightning (T2V, ou I2V avec une image de départ)."""
+    from . import gen_catalog
+    return gen_catalog.find("wan2.2-i2v-lightning" if image else "wan2.2-t2v-lightning")
+
+
+def lightning_installed(image):
+    from . import sdcpp
+    return all(ok for _, _, ok, _ in sdcpp._files_of(lightning(image)))
+
+
 def wan14b(prompt, negative, image=None, seed=-1, width=832, height=480, frames=33, fps=16, steps=10, high_steps=5,
-           cfg=3.5, shift=8.0, prefix="ialauncher"):
+           cfg=3.5, shift=8.0, fast=False, prefix="ialauncher"):
     """Wan 2.2 A14B : l'expert « bruit fort » fait les premières étapes, l'expert « bruit
     faible » les suivantes (deux KSamplerAdvanced qui se passent le latent). Avec `image`
-    (chemin d'un fichier), c'est la version I2V qui anime cette image de départ."""
+    (chemin d'un fichier), c'est la version I2V qui anime cette image de départ. `fast` :
+    LoRA Lightning sur chaque expert, 4 étapes (2 + 2) sans CFG (le prompt négatif est
+    ignoré), réglages de lightx2v."""
     if seed < 0:
         seed = random.randint(0, 2 ** 31 - 1)
     files = WAN14B_I2V if image else WAN14B
@@ -242,9 +255,18 @@ def wan14b(prompt, negative, image=None, seed=-1, width=832, height=480, frames=
         "4": {"class_type": "VAELoader", "inputs": {"vae_name": files["vae"]}},
         "6": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["3", 0]}},
         "7": {"class_type": "CLIPTextEncode", "inputs": {"text": negative, "clip": ["3", 0]}},
-        "8": {"class_type": "ModelSamplingSD3", "inputs": {"model": ["1", 0], "shift": shift}},
-        "9": {"class_type": "ModelSamplingSD3", "inputs": {"model": ["2", 0], "shift": shift}},
     }
+    high, low = ["1", 0], ["2", 0]
+    if fast:
+        lora = lightning(image)["files"]
+        g["16"] = {"class_type": "LoraLoaderModelOnly", "inputs": {"model": high, "strength_model": 1.0,
+                                                                   "lora_name": Path(lora["lora_high"][1]).name}}
+        g["17"] = {"class_type": "LoraLoaderModelOnly", "inputs": {"model": low, "strength_model": 1.0,
+                                                                   "lora_name": Path(lora["lora_low"][1]).name}}
+        high, low = ["16", 0], ["17", 0]
+        steps, high_steps, cfg, shift = 4, 2, 1.0, 5.0
+    g["8"] = {"class_type": "ModelSamplingSD3", "inputs": {"model": high, "shift": shift}}
+    g["9"] = {"class_type": "ModelSamplingSD3", "inputs": {"model": low, "shift": shift}}
     if image:   # l'image est copiée dans le dossier input/ de ComfyUI, que lit LoadImage
         name = f"ialauncher-{Path(image).name}"
         (app_dir() / "input").mkdir(exist_ok=True)

@@ -48,7 +48,11 @@ function studioEngines() {
     <div class="grow"><label>Images</label><div>${ST.info.image_model ? `<span class="pill ok">${esc(ST.info.image_model)}</span> <span class="small muted">images de référence des fiches et images de départ des plans (stable-diffusion.cpp)</span>`
       : '<span class="small muted">aucun modèle d’image : téléchargez FLUX.2 klein 9B dans l’onglet Image (il reprend vos images de référence)</span>'}</div></div>
     <div class="grow"><label>Vidéo</label><div>${[['wan2.2-t2v-a14b', 'Wan 2.2 T2V A14B', 'texte → vidéo'], ['wan2.2-i2v-a14b', 'Wan 2.2 I2V A14B', 'image de départ → vidéo']].map(([id, n, what]) =>
-      ST.info.wan[id] ? `<span class="pill ok" title="${what}">${n}</span>` : `<button class="btn small" onclick="stDownload('${id}', '${n}')" title="${what}">télécharger ${n} (≈ 19 Go)</button>`).join(' ')}</div></div>
+      ST.info.wan[id] ? `<span class="pill ok" title="${what}">${n}</span>` : `<button class="btn small" onclick="stDownload('${id}', '${n}', '≈ 19 Go')" title="${what}">télécharger ${n} (≈ 19 Go)</button>`).join(' ')}</div></div>
+    <div class="grow"><label>Prises rapides ${infoTip('Les LoRA <b>Lightning</b> de Wan 2.2 (lightx2v) font une prise en 4 étapes au lieu de 10, sans prompt négatif : le calcul est environ 5 fois plus court. Le mouvement est parfois un peu moins riche. Décochez pour revenir aux 10 étapes, par exemple pour refaire la prise d’un plan important.')}</label><div>
+      <label class="small"><input type="checkbox" ${ST.info.fast ? 'checked' : ''} onchange="stSetFast(this.checked)"> Lightning, 4 étapes</label>
+      ${[['t2v', 'texte → vidéo', '≈ 1,2 Go'], ['i2v', 'image → vidéo', '≈ 1,4 Go']].map(([k, what, size]) =>
+        ST.info.lightning[k] ? `<span class="pill ok">Lightning ${k.toUpperCase()}</span>` : `<button class="btn small" onclick="stDownload('wan2.2-${k}-lightning', 'Wan 2.2 ${k.toUpperCase()} Lightning', '${size}')" title="${what}">télécharger Lightning ${k.toUpperCase()} (${size})</button>`).join(' ')}</div></div>
     <div class="grow"><label>Modèle de texte</label><div><select id="st-model" onchange="studioSetModel(this.value)"></select>
       <span class="small muted">${ST.info.llm ? `lancé : ${esc(ST.info.llm.name || ST.info.llm.id || '')}${ST.info.vision ? ' · lit les images' : ''}` : 'chargé à la première demande'}</span></div></div></section>`;
 }
@@ -66,9 +70,12 @@ async function installComfy() {
   if (!confirm('Installer ou mettre à jour ComfyUI et PyTorch ?\nTéléchargement de plusieurs Go (PyTorch CUDA), quelques minutes. ComfyUI est arrêté pendant la mise à jour.')) return;
   try { const r = await api('/api/comfyui/install', {}); watchJob(r.job.id, 'st-comfy-job', loadStudio); } catch (e) { toast(e.message); }
 }
-async function stDownload(id, name) {
-  if (!confirm(`Télécharger ${name} (≈ 19 Go) ?`)) return;
+async function stDownload(id, name, size) {
+  if (!confirm(`Télécharger ${name} (${size}) ?`)) return;
   try { const r = await api('/api/gen/download', {id}); watchJob(r.job.id, 'st-comfy-job', loadStudio); } catch (e) { toast(e.message); }
+}
+async function stSetFast(on) {
+  try { ST.info.fast = (await api('/api/studio/fast', {on})).fast; } catch (e) { toast(e.message); }
 }
 async function stopComfy() { await api('/api/comfyui/stop', {}); loadStudio(); }
 

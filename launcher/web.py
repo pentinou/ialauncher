@@ -470,7 +470,9 @@ class Handler(BaseHTTPRequestHandler):
                                "vision": SERVER.state == "ready" and SERVER.vision,
                                "image_model": (studio.image_model() or {}).get("name"),
                                "wan": {m["id"]: m["installed"] for m in sdcpp.models("video")
-                                       if m["id"] in ("wan2.2-t2v-a14b", "wan2.2-i2v-a14b")}})
+                                       if m["id"] in ("wan2.2-t2v-a14b", "wan2.2-i2v-a14b")},
+                               "lightning": {k: comfyui.lightning_installed(k == "i2v") for k in ("t2v", "i2v")},
+                               "fast": studio.fast()})
         if path == "/api/studio/project":
             return self._json(studio.load(q.get("id", "")))
         if path == "/api/studio/asset":
@@ -718,6 +720,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": "modèle introuvable"}, 400)
             studio.set_model(b["id"])
             return self._json({"model": studio.model_id()})
+        if path == "/api/studio/fast":
+            studio.set_fast(b.get("on"))
+            return self._json({"fast": studio.fast()})
         if path == "/api/studio/ai":
             # le LLM passe par la file « gen » : une génération en cours sur la carte se termine d'abord
             labels = {"analyse": "lecture de l'idée", "etoffer": "version étoffée", "generer": "génération",
