@@ -7,6 +7,10 @@ par l'auteur : son personnage principal, un décor…). Les étapes se suivent :
   2. personnages    fiches des personnages et des lieux (apparence stable, image de référence)
   3. plans          le découpage technique : un plan = quelques secondes de vidéo
 
+Puis, plan par plan : une image de départ (stable-diffusion.cpp, avec les images de référence
+de ses personnages et de son lieu), des prises vidéo (Wan 2.2 dans ComfyUI : l'image animée,
+ou le texte seul), la prise retenue ; enfin le montage des prises retenues (ffmpeg).
+
 Chaque étape est proposée par le LLM puis montrée à l'auteur, qui peut la modifier à la
 main, donner une consigne de correction (toute l'étape ou un seul élément) et la valider.
 Une étape ne se génère que si la précédente est validée ; modifier une étape fait passer
@@ -15,6 +19,7 @@ mode Expert) ; s'il lit les images (mmproj), il voit aussi les images de référ
 import base64
 import json
 import re
+import shutil
 import threading
 import time
 import uuid
@@ -108,8 +113,11 @@ def update(pid, b):
             changed = False
             for k in ("text", "personnages", "lieux", "items"):
                 if k in b:
-                    s[k] = b[k]
+                    old, s[k] = s.get(k), b[k]
                     changed = True
+                    if k == "items":    # un plan retiré : son image de départ générée part avec lui
+                        for x in old:
+                            _drop_frame(p, x.get("image"))
             if changed:
                 s["state"] = "propose" if s["state"] != "vide" or st == "histoire" else s["state"]
                 _stale_after(p, st)
@@ -163,7 +171,8 @@ def delete_asset(pid, f):
         p = load(pid)
         asset_path(pid, f).unlink()
         p["assets"] = [a for a in p["assets"] if a["file"] != f]
-        for c in p["stages"]["personnages"]["personnages"] + p["stages"]["personnages"]["lieux"]:
+        for c in (p["stages"]["personnages"]["personnages"] + p["stages"]["personnages"]["lieux"]
+                  + p["stages"]["plans"]["items"]):
             if c.get("image") == f:
                 c["image"] = ""
         return _save(p)
@@ -210,10 +219,8 @@ def _images(p, vision):
         return []
     out = []
     for a in p["assets"]:
-        f = asset_path(p["id"], a["file"])
-        mime = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}[f.suffix[1:]]
         out += [{"type": "text", "text": f"Image {a['file']} (« {a['name']} ») :"},
-                {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{base64.b64encode(f.read_bytes()).decode()}"}}]
+                {"type": "image_url", "image_url": {"url": _data_url(asset_path(p["id"], a["file"]))}}]
     return out
 
 
@@ -309,7 +316,7 @@ Fiches des personnages et des lieux (validées) :
 
 Fais le découpage technique de toute l'histoire en environ {n} plans.
 {PLAN_RULES}""")
-        upd, title = {"items": r["plans"]}, None
+        upd, title = {"items": _keep_media(s["items"], r["plans"])}, None
     elif action == "corriger":
         if not instruction.strip():
             raise RuntimeError("écrivez la consigne de correction")
@@ -391,7 +398,7 @@ Renvoie seulement ce plan corrigé (liste « plans » d'un seul élément).
 {PLAN_RULES}""")
         items = list(s["items"])
         items[k] = (r["plans"] or [items[k]])[0]
-        return {"items": items}
+        return {"items": _keep_media(s["items"], items, k)}
     r = _ask(job, llm, p, "plans", f"""Histoire :
 <<<
 {_story(p)}
@@ -407,7 +414,7 @@ Consigne de l'auteur : {instruction}
 
 Renvoie tout le découpage corrigé selon la consigne ; ne change pas les plans qu'elle ne concerne pas.
 {PLAN_RULES}""")
-    return {"items": r["plans"]}
+    return {"items": _keep_media(s["items"], r["plans"])}
 
 
 def _describe(job, llm, p, f):
@@ -441,20 +448,139 @@ def set_model(mid):
     engine.save_config(cfg)
 
 
+# ---------------------------------------------------------------- images générées (stable-diffusion.cpp)
+
+# Modèles d'image, par préférence : les deux premiers reprennent des images de référence
+# (le personnage d'une fiche reste le même d'un plan à l'autre).
+IMAGE_MODELS = ["flux2-klein-9b", "qwen-image-2.1", "z-image-turbo"]
+W, H, FPS = 832, 480, 16    # format des plans (Wan 2.2 A14B)
+
+
+def image_model():
+    from . import sdcpp
+    for mid in IMAGE_MODELS:
+        m = next((m for m in sdcpp.models("image") if m["id"] == mid), None)
+        if m and m["installed"]:
+            return m
+    return None
+
+
+def _data_url(f):
+    mime = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}[f.suffix[1:]]
+    return f"data:{mime};base64,{base64.b64encode(f.read_bytes()).decode()}"
+
+
+def _gen_image(job, pid, prompt, width, height, refs=()):
+    """Une image par stable-diffusion.cpp, rangée dans assets/ du projet (pas dans la galerie).
+    Renvoie son nom de fichier."""
+    from . import sdcpp
+    m = image_model()
+    if not m:
+        raise RuntimeError("aucun modèle d'image téléchargé : FLUX.2 klein 9B est conseillé "
+                           "(il reprend les images de référence) — onglet Image, carte du modèle")
+    d = m["defaults"]
+    req = {"model": m["id"], "prompt": prompt, "width": width, "height": height, "steps": d["steps"],
+           "cfg": d["cfg"], "sampler": d.get("sampler", ""), "scheduler": d.get("scheduler", ""), "seed": -1,
+           "batch": 1, "negative": d.get("negative_prompt", "") if d.get("negative") else ""}
+    if refs and "ref_images" in (m.get("features") or []):
+        req["ref_images"] = [_data_url(asset_path(pid, f)) for f in refs]
+        job.logline(f"{len(refs)} image(s) de référence : {', '.join(refs)}")
+    r = sdcpp.generate(job, req)
+    if not r:
+        return None
+    src = sdcpp._output_path("image", r["files"][0]["name"])
+    name = f"{uuid.uuid4().hex[:8]}.png"
+    shutil.move(src, _dir(pid) / "assets" / name)
+    src.with_suffix(".json").unlink(missing_ok=True)
+    return name
+
+
+def fiche_image(job, pid, key, i):
+    """Image de référence d'une fiche (personnage ou lieu) générée à partir de son prompt :
+    elle rejoint les images de référence du projet et la fiche s'y rattache."""
+    x = load(pid)["stages"]["personnages"][key][i]
+    if key == "personnages":
+        prompt = (f"{x['prompt']}. Character reference: full body, front view, standing, neutral expression, "
+                  "plain light grey background, soft even lighting, sharp details.")
+        name = _gen_image(job, pid, prompt, 768, 1024)
+        note = " ".join(t for t in (x.get("apparence", ""), x.get("tenue", "")) if t)
+    else:
+        prompt = f"{x['prompt']}. Wide establishing shot of the empty location, no people, cinematic lighting."
+        name = _gen_image(job, pid, prompt, 1024, 576)
+        note = x.get("description", "")
+    if not name:
+        return None
+    with _LOCK:
+        p = load(pid)
+        p["assets"].append({"file": name, "name": x["nom"], "note": note})
+        items = p["stages"]["personnages"][key]
+        if i < len(items) and items[i]["nom"] == x["nom"]:
+            items[i]["image"] = name
+        _save(p)
+    return {"file": name}
+
+
+def _refs_of(p, shot):
+    """Images de référence des personnages et du lieu d'un plan (d'après leurs fiches)."""
+    s = p["stages"]["personnages"]
+    names = {n.strip().lower() for n in shot.get("personnages") or []}
+    refs = [c["image"] for c in s["personnages"] if c.get("image") and c["nom"].strip().lower() in names]
+    refs += [c["image"] for c in s["lieux"] if c.get("image") and c["nom"].strip().lower() == (shot.get("lieu") or "").strip().lower()]
+    return [f for f in refs if (_dir(p["id"]) / "assets" / f).exists()]
+
+
+def _drop_frame(p, f):
+    """Supprime une image de départ générée qui n'est plus utilisée (pas les images de l'auteur)."""
+    if f and f not in {a["file"] for a in p["assets"]} and not any(
+            x.get("image") == f for x in p["stages"]["plans"]["items"]):
+        (_dir(p["id"]) / "assets" / f).unlink(missing_ok=True)
+
+
+def shot_image(job, pid, index):
+    """Image de départ d'un plan : son prompt, avec les images de référence de ses personnages
+    et de son lieu (le modèle d'image les reprend), au format du plan."""
+    p = load(pid)
+    shot = p["stages"]["plans"]["items"][index]
+    name = _gen_image(job, pid, f"{shot['prompt']} Cinematic film still, first frame of the shot.", W, H,
+                      _refs_of(p, shot))
+    if not name:
+        return None
+    return set_shot_image(pid, index, name)
+
+
+def set_shot_image(pid, index, f):
+    """Choisit (f = nom de fichier) ou retire (f = "") l'image de départ d'un plan."""
+    with _LOCK:
+        p = load(pid)
+        if f:
+            asset_path(pid, f)
+        x = p["stages"]["plans"]["items"][index]
+        old, x["image"] = x.get("image", ""), f
+        _drop_frame(p, old)
+        return _save(p)
+
+
 # ---------------------------------------------------------------- vidéo d'un plan (ComfyUI)
 
 def shot_video(job, pid, index):
-    """Essai d'un plan : Wan 2.2 A14B texte → vidéo dans ComfyUI, à partir du prompt du plan."""
+    """Une prise d'un plan avec Wan 2.2 A14B dans ComfyUI : l'image de départ du plan animée
+    (I2V) s'il en a une, sinon le prompt seul (T2V). Les prises s'ajoutent, l'auteur retient
+    la meilleure."""
     from . import comfyui, gen_catalog
     p = load(pid)
     if p["stages"]["plans"]["state"] not in ("propose", "valide"):
         raise RuntimeError("le découpage n'est pas prêt")
     shot = p["stages"]["plans"]["items"][index]
-    fps = 16
-    frames = min(81, 4 * round(float(shot.get("duree") or 3) * fps / 4) + 1)
-    g, seed = comfyui.wan14b_t2v(shot["prompt"], gen_catalog.WAN_NEG, frames=frames, fps=fps)
-    r = comfyui.run(job, g, {"kind": "video", "engine": "comfyui", "model": "wan2.2-t2v-a14b", "prompt": shot["prompt"],
-                             "seed": seed, "frames": frames, "fps": fps, "projet": p["title"], "plan": index + 1})
+    image = str(asset_path(pid, shot["image"])) if shot.get("image") else None
+    frames = min(81, 4 * round(float(shot.get("duree") or 3) * FPS / 4) + 1)
+    g, seed = comfyui.wan14b(shot["prompt"], gen_catalog.WAN_NEG, image=image, width=W, height=H, frames=frames, fps=FPS)
+    model = "wan2.2-i2v-a14b" if image else "wan2.2-t2v-a14b"
+    try:
+        r = comfyui.run(job, g, {"kind": "video", "engine": "comfyui", "model": model, "prompt": shot["prompt"],
+                                 "seed": seed, "frames": frames, "fps": FPS, "projet": p["title"], "plan": index + 1})
+    finally:
+        if image:   # la copie de l'image de départ dans input/ de ComfyUI
+            (comfyui.app_dir() / "input" / f"ialauncher-{shot['image']}").unlink(missing_ok=True)
     if r:
         with _LOCK:
             p = load(pid)
@@ -463,3 +589,82 @@ def shot_video(job, pid, index):
                 items[index].setdefault("videos", []).append(r["files"][0]["url"])
                 _save(p)
     return r
+
+
+def set_take(pid, index, url, action):
+    """Prise d'un plan : la retenir pour le montage (action « retenir ») ou la retirer du plan
+    (« retirer » ; le fichier reste dans la galerie)."""
+    with _LOCK:
+        p = load(pid)
+        x = p["stages"]["plans"]["items"][index]
+        if url not in x.get("videos", []):
+            raise RuntimeError("prise inconnue")
+        if action == "retenir":
+            x["retenue"] = url
+        else:
+            x["videos"].remove(url)
+            if x.get("retenue") == url:
+                x.pop("retenue")
+        return _save(p)
+
+
+MEDIA = ("image", "videos", "retenue")   # ce qui a été généré pour un plan
+
+
+def _keep_media(old, new, index=None):
+    """Un découpage réécrit par le LLM garde les images et les prises déjà faites : celles du
+    plan corrigé (index) ou, sinon, celles des plans dont le prompt n'a pas changé."""
+    if index is not None:
+        new[index].update({k: old[index][k] for k in MEDIA if k in old[index]})
+        return new
+    by_prompt = {o["prompt"]: o for o in old}
+    for x in new:
+        o = by_prompt.get(x.get("prompt"))
+        if o:
+            x.update({k: o[k] for k in MEDIA if k in o})
+    return new
+
+
+# ---------------------------------------------------------------- montage (ffmpeg)
+
+def montage(job, pid):
+    """Le film : la prise retenue de chaque plan (sinon la dernière), dans l'ordre, ramenée
+    au même format, en un MP4 rangé dans la galerie vidéo."""
+    import subprocess
+    import tempfile
+    from . import comfyui, sdcpp
+    p = load(pid)
+    clips, missing = [], []
+    for i, x in enumerate(p["stages"]["plans"]["items"]):
+        url = x.get("retenue") or (x.get("videos") or [None])[-1]
+        f = sdcpp._output_path("video", url.rsplit("/", 1)[-1]) if url else None
+        if f and f.exists():
+            clips.append(f)
+        else:
+            missing.append(i + 1)
+    if not clips:
+        raise RuntimeError("aucun plan n'a encore de prise")
+    if missing:
+        job.logline(f"⚠ plans sans prise, absents du film : {', '.join(map(str, missing))}")
+    ff = comfyui.ffmpeg(job)
+    job.set(0.1, f"assemblage de {len(clips)} plans…")
+    norm = f"scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={FPS}"
+    graph = ";".join(f"[{i}:v]{norm}[v{i}]" for i in range(len(clips)))
+    graph += ";" + "".join(f"[v{i}]" for i in range(len(clips))) + f"concat=n={len(clips)}:v=1:a=0[out]"
+    with tempfile.TemporaryDirectory() as tmp:
+        out = f"{tmp}/film.mp4"
+        cmd = [ff, "-y", "-loglevel", "error"] + sum((["-i", str(c)] for c in clips), []) + [
+            "-filter_complex", graph, "-map", "[out]", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18",
+            "-movflags", "+faststart", out]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode:
+            raise RuntimeError("ffmpeg : " + (r.stderr.strip()[-400:] or f"code {r.returncode}"))
+        data = open(out, "rb").read()
+    saved = sdcpp._save("video", data, "mp4", {"kind": "video", "engine": "ffmpeg", "montage": True,
+                                               "projet": p["title"], "plans": len(clips), "seed": 0})
+    with _LOCK:
+        p = load(pid)
+        p["montage"] = {"url": saved["url"], "at": time.time(), "plans": len(clips), "manquants": missing}
+        _save(p)
+    job.set(1.0, f"film assemblé : {len(clips)} plans")
+    return saved

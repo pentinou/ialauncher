@@ -287,3 +287,6 @@ h1:has(>.i-tip),.card:has(>.i-tip){position:relative}
 .st-ref{position:absolute;top:8px;right:12px;width:72px;height:72px;object-fit:cover;border-radius:8px;border:1px solid var(--line)}
 .st-item .grow{grid-template-columns:120px 1fr}
 .st-list{display:flex;flex-direction:column;gap:8px}
+.st-frame{width:208px;border-radius:8px;border:1px solid var(--line);cursor:pointer;vertical-align:middle}
+.gthumb.st-take{aspect-ratio:auto;cursor:default;padding-bottom:4px}.gthumb.st-take video{height:auto;object-fit:contain}
+.gthumb.st-kept{border:2px solid var(--ok)}.gthumb.st-film{grid-column:span 3}

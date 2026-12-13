@@ -102,6 +102,18 @@ CATALOG = [
                "vae": ("QuantStack/Wan2.2-T2V-A14B-GGUF", "VAE/Wan2.1_VAE.safetensors", 0.25 * GB)},
      "defaults": {"width": 832, "height": 480, "steps": 10, "high_noise_steps": 8, "cfg": 3.5, "sampler": "euler",
                   "negative": True, "negative_prompt": WAN_NEG, "frames": 33, "fps": 16, "flow_shift": 3.0}},
+    {"id": "wan2.2-i2v-a14b", "family": "wan14b", "kind": "video", "name": "Wan 2.2 I2V A14B", "license": "Apache 2.0",
+     "tags": ["qualité", "image→vidéo"],
+     "blurb": "Le « 14 milliards » qui anime une image de départ : le personnage, le décor et le cadrage "
+              "de l'image sont gardés, le prompt décrit le mouvement. C'est lui qui génère les plans du "
+              "mode Expert quand un plan a son image de départ. 16 images/s, plusieurs minutes par clip.",
+     "files": {"diffusion_model": ("QuantStack/Wan2.2-I2V-A14B-GGUF", "LowNoise/Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf", 9.65 * GB),
+               "high_noise": ("QuantStack/Wan2.2-I2V-A14B-GGUF", "HighNoise/Wan2.2-I2V-A14B-HighNoise-Q4_K_M.gguf", 9.65 * GB),
+               "t5xxl": ("city96/umt5-xxl-encoder-gguf", "umt5-xxl-encoder-Q8_0.gguf", 6.04 * GB),
+               "vae": ("QuantStack/Wan2.2-T2V-A14B-GGUF", "VAE/Wan2.1_VAE.safetensors", 0.25 * GB)},
+     "defaults": {"width": 832, "height": 480, "steps": 10, "high_noise_steps": 8, "cfg": 3.5, "sampler": "euler",
+                  "negative": True, "negative_prompt": WAN_NEG, "frames": 33, "fps": 16, "flow_shift": 3.0},
+     "features": ["init_image"]},
     {"id": "minimax-h3", "family": "minimax", "kind": "video", "name": "MiniMax-H3", "license": "MiniMax H3 Community",
      "tags": ["qualité", "son", "image→vidéo", "très lourd"],
      "blurb": "Le meilleur modèle vidéo ouvert (août 2026) : vidéo ET son stéréo générés ensemble. "

@@ -43,6 +43,10 @@ function studioEngines() {
          <button class="btn small" onclick="installComfy()">mettre à jour</button>`
       : `<span class="muted small">pas installé (≈ 6 Go : Python, PyTorch, ComfyUI et son nœud GGUF)</span> <button class="btn primary small" onclick="installComfy()">Installer ComfyUI</button>`}</div></div>
     <div id="st-comfy-job"></div>
+    <div class="grow"><label>Images</label><div>${ST.info.image_model ? `<span class="pill ok">${esc(ST.info.image_model)}</span> <span class="small muted">images de référence des fiches et images de départ des plans (stable-diffusion.cpp)</span>`
+      : '<span class="small muted">aucun modèle d’image : téléchargez FLUX.2 klein 9B dans l’onglet Image (il reprend vos images de référence)</span>'}</div></div>
+    <div class="grow"><label>Vidéo</label><div>${[['wan2.2-t2v-a14b', 'Wan 2.2 T2V A14B', 'texte → vidéo'], ['wan2.2-i2v-a14b', 'Wan 2.2 I2V A14B', 'image de départ → vidéo']].map(([id, n, what]) =>
+      ST.info.wan[id] ? `<span class="pill ok" title="${what}">${n}</span>` : `<button class="btn small" onclick="stDownload('${id}', '${n}')" title="${what}">télécharger ${n} (≈ 19 Go)</button>`).join(' ')}</div></div>
     <div class="grow"><label>Modèle de texte</label><div><select id="st-model" onchange="studioSetModel(this.value)"></select>
       <span class="small muted">${ST.info.llm ? `lancé : ${esc(ST.info.llm.name || ST.info.llm.id || '')}${ST.info.vision ? ' · lit les images' : ''}` : 'chargé à la première demande'}</span></div></div></section>`;
 }
@@ -59,6 +63,10 @@ async function studioSetModel(id) {
 async function installComfy() {
   if (!confirm('Installer ou mettre à jour ComfyUI ?\nTéléchargement de plusieurs Go (PyTorch CUDA), quelques minutes.')) return;
   try { const r = await api('/api/comfyui/install', {}); watchJob(r.job.id, 'st-comfy-job', loadStudio); } catch (e) { toast(e.message); }
+}
+async function stDownload(id, name) {
+  if (!confirm(`Télécharger ${name} (≈ 19 Go) ?`)) return;
+  try { const r = await api('/api/gen/download', {id}); watchJob(r.job.id, 'st-comfy-job', loadStudio); } catch (e) { toast(e.message); }
 }
 async function stopComfy() { await api('/api/comfyui/stop', {}); loadStudio(); }
 
@@ -110,7 +118,8 @@ function renderProject() {
     <div id="st-job"></div></section>
     ${stAssets(p)}
     ${ST_STAGES.map(([k, label], i) => `<section class="card"><h1><span class="num">${i + 1}</span> ${label} ${stBadge(p.stages[k])}</h1>${stStage(k)}</section>`).join('')}
-    <section class="card muted"><h1><span class="num">4</span> Son, puis <span class="num">5</span> Montage</h1><p class="small">À venir : voix et bruitages des plans, puis assemblage du film (ffmpeg) et export d’un projet Kdenlive pour retoucher à la main.</p></section>`;
+    ${stMontage(p)}
+    <section class="card muted"><h1>Son</h1><p class="small">À venir : voix, musique et bruitages des plans.</p></section>`;
   studioModels();
 }
 
@@ -156,12 +165,8 @@ async function stAi(action, stage, extra, index) {
   else if (extra !== undefined && extra !== null) b.instruction = extra;
   if (index !== undefined && index !== null) b.index = index;
   if (action === 'corriger' && !(b.instruction || '').trim()) { toast('Écrivez d’abord la consigne de correction'); return; }
-  try {
-    const r = await api('/api/studio/ai', b), pid = ST.p.id;
-    if (r.ahead) toast(`En file d’attente : ${r.ahead} tâche${r.ahead > 1 ? 's' : ''} avant celle-ci`);
-    watchJob(r.job.id, 'st-job', (j) => { if (ST.p && ST.p.id === pid) openProject(pid); });
-    $('st-job').scrollIntoView({block: 'nearest'});
-  } catch (e) { toast(e.message); }
+  delete b.id;
+  return stJob('/api/studio/ai', b);
 }
 const stFix = (inputId, stage, index) => stAi('corriger', stage, $(inputId).value, index);
 
@@ -211,7 +216,8 @@ function stFiches(s) {
     : `<input style="width:100%" value="${esc(s[key][i][f])}" onchange="stItem('${key}', ${i}, '${f}', this.value)">`}</div></div>`;
   const card = (key, i, x) => `<div class="st-item">${x.image ? `<img class="st-ref" src="${assetUrl(x.image)}" alt="">` : ''}
     ${field(key, i, 'nom', 'Nom')}${key === 'personnages' ? field(key, i, 'role', 'Rôle') + field(key, i, 'apparence', 'Apparence', 3) + field(key, i, 'tenue', 'Tenue', 2) : field(key, i, 'description', 'Description', 3)}
-    <div class="grow"><label>Image de réf.</label><div><select onchange="stItem('${key}', ${i}, 'image', this.value, true)">${opts(x.image)}</select></div></div>
+    <div class="grow"><label>Image de réf.</label><div><select onchange="stItem('${key}', ${i}, 'image', this.value, true)">${opts(x.image)}</select>
+      <button class="btn small" onclick="stJob('/api/studio/fiche-image', {key: '${key}', index: ${i}})" title="à partir du prompt de la fiche ; l’image rejoint vos images de référence">🖼 ${x.image ? 'en générer une autre' : 'générer'}</button></div></div>
     ${field(key, i, 'prompt', 'Prompt (anglais)', 2)}
     ${fixBox(`st-fix-${key}-${i}`, 'personnages', (key === 'personnages' ? 'p' : 'l') + i, `consigne pour « ${x.nom} » seulement`)}
     <div class="row-inline"><button class="link small" onclick="stDelItem('${key}', ${i})">retirer</button></div></div>`;
@@ -236,20 +242,66 @@ function stPlans(s) {
   const f = (i, k, label, rows) => `<div class="grow"><label>${label}</label><div style="display:block">${rows
     ? `<textarea rows="${rows}" style="width:100%" onchange="stItem('items', ${i}, '${k}', this.value)">${esc(s.items[i][k])}</textarea>`
     : `<input style="width:100%" value="${esc(k === 'personnages' ? (s.items[i][k] || []).join(', ') : s.items[i][k])}" onchange="stItem('items', ${i}, '${k}', this.value)">`}</div></div>`;
-  return `<p class="small muted">${s.items.length} plans · ${Math.round(total)} s au total</p>` + s.items.map((x, i) => `<details class="st-item" ${i < 3 ? 'open' : ''}>
+  return `<p class="small muted">${s.items.length} plans · ${Math.round(total)} s au total</p>
+    <div class="row-inline"><button class="btn small" onclick="stAll('image')">🖼 images de départ manquantes</button><button class="btn small" onclick="stAll('video')">🎬 une prise pour chaque plan qui n’en a pas</button>
+      <span class="small muted">${infoTip('Chaque plan devient une tâche de la file « gen » : elles s’enchaînent seules, dans l’ordre. Une prise prend plusieurs minutes.')}</span></div>` + s.items.map((x, i) => `<details class="st-item" ${i < 3 ? 'open' : ''}>
     <summary><b>Plan ${i + 1}</b> · ${esc(x.duree)} s · ${esc(x.lieu)} — <span class="muted">${esc(x.action)}</span>${(x.videos || []).length ? ` · 🎬 ${x.videos.length}` : ''}</summary>
     <div class="grow"><label>Durée</label><div><input type="number" min="1" max="5" step="0.5" value="${esc(x.duree)}" style="width:70px" onchange="stItem('items', ${i}, 'duree', this.value)"> s</div></div>
     ${f(i, 'lieu', 'Lieu')}${f(i, 'personnages', 'Personnages')}${f(i, 'action', 'Action', 2)}${f(i, 'camera', 'Caméra')}${f(i, 'dialogue', 'Dialogue')}${f(i, 'prompt', 'Prompt (anglais)', 4)}
     ${fixBox(`st-fix-plan-${i}`, 'plans', i, `consigne pour le plan ${i + 1} seulement`)}
-    <div class="row-inline"><button class="btn small" onclick="stShot(${i})">🎬 générer un essai (Wan 2.2 A14B, ComfyUI)</button><button class="link small" onclick="stDelItem('items', ${i})">retirer ce plan</button></div>
-    ${(x.videos || []).length ? `<div class="gallery">${x.videos.map(u => `<div class="gthumb"><video src="${esc(u)}" controls muted preload="metadata"></video></div>`).join('')}</div>` : ''}</details>`).join('');
+    ${stFrame(x, i)}
+    <div class="row-inline"><button class="btn small" onclick="stShot(${i})">🎬 ${x.image ? 'animer l’image de départ (Wan 2.2 I2V)' : 'générer à partir du texte (Wan 2.2 T2V)'}</button><span class="small muted">chaque essai est une nouvelle prise</span>
+      <span style="flex:1"></span><button class="link small" onclick="stDelItem('items', ${i})">retirer ce plan</button></div>
+    ${(x.videos || []).length ? `<div class="gallery">${x.videos.map(u => `<div class="gthumb st-take ${x.retenue === u ? 'st-kept' : ''}"><video src="${esc(u)}" controls muted preload="metadata"></video>
+      <div class="row-inline">${x.retenue === u ? '<b class="small">★ retenue</b>' : `<button class="btn small" onclick="stTake(${i}, '${esc(u)}', 'retenir')">☆ retenir</button>`}
+      <button class="link small" onclick="stTake(${i}, '${esc(u)}', 'retirer')">retirer</button></div></div>`).join('')}</div>` : ''}</details>`).join('');
 }
 
-async function stShot(i) {
+// image de départ d'un plan : générée (avec les images de référence de ses personnages et de son lieu) ou choisie
+function stFrame(x, i) {
+  const opts = `<option value="">— choisir une de vos images —</option>` + ST.p.assets.map(a => `<option value="${a.file}">${esc(a.name)}</option>`).join('');
+  return `<div class="grow"><label>Image de départ ${infoTip('L’image que la vidéo anime : elle fixe le personnage, le décor et le cadrage, le prompt décrit le mouvement. Générée, elle reprend les images de référence des personnages et du lieu du plan (d’après leurs fiches). Sans image, le plan est généré à partir du texte seul.')}</label>
+    <div>${x.image ? `<img class="st-frame" src="${assetUrl(x.image)}" alt="" onclick="window.open(this.src)">` : '<span class="small muted">aucune : texte seul</span>'}
+    <button class="btn small" onclick="stJob('/api/studio/shot-image', {index: ${i}})">🖼 ${x.image ? 'en générer une autre' : 'générer'}</button>
+    <select onchange="stSetFrame(${i}, this.value)">${opts}</select>
+    ${x.image ? `<button class="link small" onclick="stSetFrame(${i}, '')">retirer</button>` : ''}</div></div>`;
+}
+async function stSetFrame(i, file) {
+  try { ST.p = await api('/api/studio/shot-image/set', {id: ST.p.id, index: i, file}); renderProject(); } catch (e) { toast(e.message); }
+}
+async function stTake(i, url, action) {
+  try { ST.p = await api('/api/studio/take', {id: ST.p.id, index: i, url, action}); renderProject(); } catch (e) { toast(e.message); }
+}
+
+// une tâche du projet (file « gen ») suivie dans le bloc du projet ; le projet est relu à la fin.
+// quiet : tâche d'un lot, suivie seulement dans la barre des tâches (le bloc montre la première)
+async function stJob(url, b, quiet) {
   try {
-    const r = await api('/api/studio/shot', {id: ST.p.id, index: i}), pid = ST.p.id;
-    if (r.ahead) toast(`En file d’attente : ${r.ahead} tâche${r.ahead > 1 ? 's' : ''} avant celle-ci`);
-    watchJob(r.job.id, 'st-job', () => { if (ST.p && ST.p.id === pid) openProject(pid); });
+    const r = await api(url, {id: ST.p.id, ...b}), pid = ST.p.id;
+    if (r.ahead && !quiet) toast(`En file d’attente : ${r.ahead} tâche${r.ahead > 1 ? 's' : ''} avant celle-ci`);
+    watchJob(r.job.id, quiet ? '' : 'st-job', () => { if (ST.p && ST.p.id === pid) openProject(pid); });
     $('st-job').scrollIntoView({block: 'nearest'});
+    return r;
   } catch (e) { toast(e.message); }
+}
+const stShot = (i) => stJob('/api/studio/shot', {index: i});
+
+async function stAll(what) {
+  const items = ST.p.stages.plans.items;
+  const todo = items.map((x, i) => i).filter(i => what === 'image' ? !items[i].image : !(items[i].videos || []).length);
+  if (!todo.length) { toast(what === 'image' ? 'Tous les plans ont leur image de départ' : 'Tous les plans ont au moins une prise'); return; }
+  if (!confirm(`${todo.length} plan${todo.length > 1 ? 's' : ''} : ${todo.map(i => i + 1).join(', ')}.\n${what === 'image' ? 'Générer leur image de départ ?' : 'Générer une prise de chacun ? Plusieurs minutes par plan.'}`)) return;
+  for (const [n, i] of todo.entries()) await stJob(what === 'image' ? '/api/studio/shot-image' : '/api/studio/shot', {index: i}, n > 0);
+  toast(`${todo.length} tâche${todo.length > 1 ? 's' : ''} en file d’attente`);
+}
+
+// ---- montage
+function stMontage(p) {
+  const items = p.stages.plans.items, m = p.montage;
+  const ok = items.filter(x => (x.videos || []).length).length;
+  return `<section class="card"><h1><span class="num">4</span> Montage ${infoTip('Les plans sont mis bout à bout dans l’ordre du découpage : la prise retenue (★) de chaque plan, sinon sa dernière prise. Le film (MP4) rejoint la galerie vidéo. Un plan sans prise est sauté.')}</h1>
+    ${items.length ? `<p class="small muted">${ok} plan${ok > 1 ? 's' : ''} sur ${items.length} ont une prise${ok < items.length ? ' : les autres seront absents du film' : ''}.</p>` : '<p class="small muted">Pas encore de découpage.</p>'}
+    <div class="row-inline"><button class="btn ${ok ? 'primary' : ''}" ${ok ? '' : 'disabled'} onclick="stJob('/api/studio/montage', {})">🎞 ${m ? 'réassembler' : 'assembler'} le film</button></div>
+    ${m ? `<div class="gallery"><div class="gthumb st-take st-film"><video src="${esc(m.url)}" controls preload="metadata"></video>
+      <div class="small muted">${m.plans} plans · ${new Date(m.at * 1000).toLocaleString()}${(m.manquants || []).length ? ` · sans prise : ${m.manquants.join(', ')}` : ''}</div></div></div>` : ''}</section>`;
 }

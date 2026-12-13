@@ -12,12 +12,14 @@ import json
 import os
 import random
 import shutil
+import subprocess
 import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from pathlib import Path
 
 from . import paths
 from .music import uv_bin, ensure_uv, _stream_count
@@ -71,7 +73,7 @@ def install(job):
     if job.cancel_requested:
         return None
     job.set(0.7, "installation des dépendances de ComfyUI…")
-    _stream_count(job, [uv, "pip", "install", "--python", py, "-r", "requirements.txt"], d, 0.7, 0.95)
+    _stream_count(job, [uv, "pip", "install", "--python", py, "-r", "requirements.txt", "imageio-ffmpeg"], d, 0.7, 0.95)
     for n in NODES:
         req = d / "custom_nodes" / n / "requirements.txt"
         if req.exists():
@@ -188,37 +190,55 @@ def run(job, graph, meta, kind="video"):
 
 # ---------------------------------------------------------------- workflows
 
-WAN14B = {   # fichiers du modèle « Wan 2.2 T2V A14B » du catalogue (gen_catalog.py)
+WAN14B = {   # fichiers des modèles « Wan 2.2 T2V A14B » et « I2V A14B » du catalogue (gen_catalog.py)
     "high": "QuantStack__Wan2.2-T2V-A14B-GGUF/Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf",
     "low": "QuantStack__Wan2.2-T2V-A14B-GGUF/Wan2.2-T2V-A14B-LowNoise-Q4_K_M.gguf",
     "t5": "city96__umt5-xxl-encoder-gguf/umt5-xxl-encoder-Q8_0.gguf",
     "vae": "QuantStack__Wan2.2-T2V-A14B-GGUF/Wan2.1_VAE.safetensors",
 }
+WAN14B_I2V = dict(WAN14B, high="QuantStack__Wan2.2-I2V-A14B-GGUF/Wan2.2-I2V-A14B-HighNoise-Q4_K_M.gguf",
+                  low="QuantStack__Wan2.2-I2V-A14B-GGUF/Wan2.2-I2V-A14B-LowNoise-Q4_K_M.gguf")
 
 
-def wan14b_t2v(prompt, negative, seed=-1, width=832, height=480, frames=33, fps=16, steps=10, high_steps=5,
-               cfg=3.5, shift=8.0, prefix="ialauncher"):
-    """Wan 2.2 A14B texte → vidéo : l'expert « bruit fort » fait les premières étapes,
-    l'expert « bruit faible » les suivantes (deux KSamplerAdvanced qui se passent le latent)."""
+def wan14b(prompt, negative, image=None, seed=-1, width=832, height=480, frames=33, fps=16, steps=10, high_steps=5,
+           cfg=3.5, shift=8.0, prefix="ialauncher"):
+    """Wan 2.2 A14B : l'expert « bruit fort » fait les premières étapes, l'expert « bruit
+    faible » les suivantes (deux KSamplerAdvanced qui se passent le latent). Avec `image`
+    (chemin d'un fichier), c'est la version I2V qui anime cette image de départ."""
     if seed < 0:
         seed = random.randint(0, 2 ** 31 - 1)
-    for k, v in WAN14B.items():
+    files = WAN14B_I2V if image else WAN14B
+    for v in files.values():
         if not (paths.diffusion_dir() / v).exists():
-            raise RuntimeError("Wan 2.2 T2V A14B n'est pas téléchargé (onglet Vidéo, mode Basique, carte du modèle)")
-    ks = {"noise_seed": seed, "steps": steps, "cfg": cfg, "sampler_name": "euler", "scheduler": "simple",
-          "positive": ["6", 0], "negative": ["7", 0]}
+            raise RuntimeError(f"Wan 2.2 {'I2V' if image else 'T2V'} A14B n'est pas téléchargé "
+                               "(onglet Vidéo : mode Expert, ou carte du modèle en mode Basique)")
     g = {
-        "1": {"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": WAN14B["high"]}},
-        "2": {"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": WAN14B["low"]}},
-        "3": {"class_type": "CLIPLoaderGGUF", "inputs": {"clip_name": WAN14B["t5"], "type": "wan"}},
-        "4": {"class_type": "VAELoader", "inputs": {"vae_name": WAN14B["vae"]}},
-        "5": {"class_type": "EmptyHunyuanLatentVideo", "inputs": {"width": width, "height": height,
-                                                                 "length": frames, "batch_size": 1}},
+        "1": {"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": files["high"]}},
+        "2": {"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": files["low"]}},
+        "3": {"class_type": "CLIPLoaderGGUF", "inputs": {"clip_name": files["t5"], "type": "wan"}},
+        "4": {"class_type": "VAELoader", "inputs": {"vae_name": files["vae"]}},
         "6": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["3", 0]}},
         "7": {"class_type": "CLIPTextEncode", "inputs": {"text": negative, "clip": ["3", 0]}},
         "8": {"class_type": "ModelSamplingSD3", "inputs": {"model": ["1", 0], "shift": shift}},
         "9": {"class_type": "ModelSamplingSD3", "inputs": {"model": ["2", 0], "shift": shift}},
-        "10": {"class_type": "KSamplerAdvanced", "inputs": dict(ks, model=["8", 0], latent_image=["5", 0],
+    }
+    if image:   # l'image est copiée dans le dossier input/ de ComfyUI, que lit LoadImage
+        name = f"ialauncher-{Path(image).name}"
+        (app_dir() / "input").mkdir(exist_ok=True)
+        shutil.copyfile(image, app_dir() / "input" / name)
+        g["15"] = {"class_type": "LoadImage", "inputs": {"image": name}}
+        g["5"] = {"class_type": "WanImageToVideo", "inputs": {
+            "positive": ["6", 0], "negative": ["7", 0], "vae": ["4", 0], "width": width, "height": height,
+            "length": frames, "batch_size": 1, "start_image": ["15", 0]}}
+        pos, neg, latent = ["5", 0], ["5", 1], ["5", 2]
+    else:
+        g["5"] = {"class_type": "EmptyHunyuanLatentVideo", "inputs": {"width": width, "height": height,
+                                                                     "length": frames, "batch_size": 1}}
+        pos, neg, latent = ["6", 0], ["7", 0], ["5", 0]
+    ks = {"noise_seed": seed, "steps": steps, "cfg": cfg, "sampler_name": "euler", "scheduler": "simple",
+          "positive": pos, "negative": neg}
+    g.update({
+        "10": {"class_type": "KSamplerAdvanced", "inputs": dict(ks, model=["8", 0], latent_image=latent,
                add_noise="enable", start_at_step=0, end_at_step=high_steps, return_with_leftover_noise="enable")},
         "11": {"class_type": "KSamplerAdvanced", "inputs": dict(ks, model=["9", 0], latent_image=["10", 0],
                add_noise="disable", start_at_step=high_steps, end_at_step=10000, return_with_leftover_noise="disable")},
@@ -226,5 +246,24 @@ def wan14b_t2v(prompt, negative, seed=-1, width=832, height=480, frames=33, fps=
         "13": {"class_type": "CreateVideo", "inputs": {"images": ["12", 0], "fps": fps}},
         "14": {"class_type": "SaveVideo", "inputs": {"video": ["13", 0], "filename_prefix": prefix,
                                                      "format": "auto", "codec": "auto"}},
-    }
+    })
     return g, seed
+
+
+# ---------------------------------------------------------------- ffmpeg (montage)
+
+def ffmpeg(job):
+    """Le binaire ffmpeg du paquet imageio-ffmpeg, installé dans l'environnement de ComfyUI
+    (ffmpeg n'est pas forcément installé sur le système)."""
+    if not status()["installed"]:
+        raise RuntimeError("ComfyUI n'est pas installé (onglet Vidéo, mode Expert)")
+    probe = [_python(), "-c", "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())"]
+    r = subprocess.run(probe, capture_output=True, text=True)
+    if r.returncode:
+        job.set(detail="installation de ffmpeg…")
+        _stream_count(job, [uv_bin() or ensure_uv(job), "pip", "install", "--python", _python(), "imageio-ffmpeg"],
+                      app_dir(), job.progress or 0, job.progress or 0)
+        r = subprocess.run(probe, capture_output=True, text=True)
+        if r.returncode:
+            raise RuntimeError("ffmpeg introuvable : " + (r.stderr.strip().splitlines() or ["?"])[-1])
+    return r.stdout.strip()
