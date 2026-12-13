@@ -457,11 +457,13 @@ W, H, FPS = 832, 480, 16    # format des plans (Wan 2.2 A14B)
 
 
 def image_model():
-    from . import sdcpp
+    """Le premier modèle d'IMAGE_MODELS téléchargé (catalogue seul : sans parcourir les
+    checkpoints des disques Windows, lents à lister)."""
+    from . import gen_catalog, sdcpp
     for mid in IMAGE_MODELS:
-        m = next((m for m in sdcpp.models("image") if m["id"] == mid), None)
-        if m and m["installed"]:
-            return m
+        e = gen_catalog.find(mid)
+        if e and all(ok for _, _, ok, _ in sdcpp._files_of(e)):
+            return e
     return None
 
 
