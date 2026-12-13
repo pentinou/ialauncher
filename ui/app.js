@@ -185,7 +185,8 @@ async function cancelJob(id) { await api(`/api/jobs/${id}/cancel`, {}); }
 // barre de gauche : toutes les tâches, tous onglets confondus ; un clic ouvre l'onglet concerné
 const JOB_TAB = {engine: 'text', download: 'text', analyze: 'text', flyx: 'text', 'gen-download': 'image', 'sd-engine': 'image',
   'music-install': 'music', youtube: 'youtube', 'youtube-install': 'youtube', 'youtube-mp3': 'youtube',
-  podcast: 'podcasts', 'podcast-ask': 'podcasts', 'podcast-import': 'podcasts', hermes: 'hermes'};
+  podcast: 'podcasts', 'podcast-ask': 'podcasts', 'podcast-import': 'podcasts', hermes: 'hermes',
+  studio: 'video', 'comfyui-install': 'video'};
 const TAB_ICON = {text: '💬', image: '🖼', video: '🎬', music: '🎵', youtube: '▶', podcasts: '🎙', hermes: '☤'};
 function jobTab(j) {
   if (j.kind !== 'gen') return JOB_TAB[j.kind] || '';

@@ -16,7 +16,8 @@ from pathlib import Path
 from urllib.parse import urlparse, parse_qs, unquote, quote
 
 from . import (hardware, engine, flyx, jobs, journal, models, catalog, estimate, recommend, presets, paths, agents,
-               sdcpp, music, gen_catalog, services, storage, civitai, updates, youtube, podcast, cleanup, hermes)
+               sdcpp, music, gen_catalog, services, storage, civitai, updates, youtube, podcast, cleanup, hermes,
+               comfyui, studio)
 from .server import SERVER
 
 UI_DIR = Path(__file__).resolve().parent.parent / "ui"
@@ -55,7 +56,7 @@ def decharge_minutes():
 
 
 def _decharger_si_inactif():
-    """Arrête llama-server, sd-server et ACE-Step (RAM et VRAM libérées) après
+    """Arrête llama-server, sd-server, ACE-Step et ComfyUI (RAM et VRAM libérées) après
     « unload_idle_min » minutes sans utilisation ; le launcher, lui, reste ouvert."""
     while True:
         time.sleep(30)
@@ -138,6 +139,7 @@ def _estimate_ctx(spec, cfg):
 
 
 YOUTUBE_CTX = 65536   # ≈ 4 h de parole ; le cache de contexte du 27B y prend 4 Go
+STUDIO_CTX = 32768    # projets vidéo (mode Expert) : histoire, fiches et découpage
 
 
 def _server_ctx():
@@ -149,11 +151,11 @@ def _server_ctx():
         return (SERVER.cfg or {}).get("ctx", 8192) or YOUTUBE_CTX
 
 
-def _llm_for_youtube(job, need=0):
+def _llm_for_youtube(job, need=0, mid=None, where="menu « Modèle » de l'onglet YouTube", ctx=YOUTUBE_CTX):
     """Adresse du llama-server pour l'onglet YouTube : celui qui tourne (quel que soit son
-    modèle), sinon le modèle des résumés, lancé avec la configuration conseillée et un
-    contexte de 64k. `need` : jetons à lire et à écrire ; s'ils ne tiennent pas dans le
-    contexte du modèle lancé, il est relancé à 64k. Appelé dans une tâche de la file « gen » :
+    modèle), sinon le modèle des résumés (ou `mid`, ex. celui des projets vidéo), lancé avec la configuration conseillée et un
+    contexte de 64k (ou `ctx`). `need` : jetons à lire et à écrire ; s'ils ne tiennent pas dans le
+    contexte du modèle lancé, il est relancé à 64k (ou `ctx`). Appelé dans une tâche de la file « gen » :
     une génération d'image ou de musique en cours est d'abord terminée."""
     if need > YOUTUBE_CTX:
         raise RuntimeError(f"vidéo trop longue pour le modèle : {need} jetons à lire, {YOUTUBE_CTX} au plus (≈ 4 h de parole)")
@@ -162,15 +164,15 @@ def _llm_for_youtube(job, need=0):
         job.set(detail="relance du modèle avec llama.cpp (FLYX ne sert pas aux résumés)…")
         SERVER.stop()
     if SERVER.state == "ready" and need > _server_ctx():
-        job.set(detail=f"relance du modèle avec un contexte de {YOUTUBE_CTX // 1024}k ({need} jetons à lire)…")
+        job.set(detail=f"relance du modèle avec un contexte de {ctx // 1024}k ({need} jetons à lire)…")
         SERVER.stop()
     if SERVER.state == "ready":
         return SERVER.base_url()
     if SERVER.state != "starting":
-        mid = youtube.model_id()
+        mid = mid or youtube.model_id()
         m = models.find(mid) if mid else None
         if not m:
-            raise RuntimeError("aucun modèle des résumés choisi (menu « Modèle » de l'onglet YouTube)")
+            raise RuntimeError(f"aucun modèle choisi ({where})")
         job.set(detail=f"chargement du modèle {m['name']}…")
         if services.claim_gpu("llama"):   # carte libérée AVANT l'estimation, qui lit la VRAM libre
             time.sleep(3)
@@ -178,7 +180,7 @@ def _llm_for_youtube(job, need=0):
         cfg = recommend.recommend(p, hw, "balanced", _draft_profile(cfg), cfg)["cfg"]
         for k in ("mmproj_size", "model_present", "models_dir_bytes"):
             cfg.pop(k, None)
-        cfg["ctx"] = YOUTUBE_CTX
+        cfg["ctx"] = ctx
         # Pas de MTP ici : à 64k, Whisper (lancé sans libérer la carte) n'aurait plus la
         # place, et un résumé génère trop peu de jetons pour que le gain compte.
         cfg["spec_type"] = "none"
@@ -461,6 +463,22 @@ class Handler(BaseHTTPRequestHandler):
             return self._output(path[len("/outputs/"):])
         if path == "/api/gen/status":
             return self._json({"sd": sdcpp.status(), "music": music.status()})
+        # ---- vidéo, mode Expert : projets (studio.py) et ComfyUI
+        if path == "/api/studio":
+            return self._json({"projects": studio.projects(), "model": studio.model_id(), "comfy": comfyui.status(),
+                               "llm": SERVER.status()["model"] if SERVER.state == "ready" and not SERVER.flyx else None,
+                               "vision": SERVER.state == "ready" and SERVER.vision})
+        if path == "/api/studio/project":
+            return self._json(studio.load(q.get("id", "")))
+        if path == "/api/studio/asset":
+            f = studio.asset_path(q.get("id", ""), q.get("f", ""))
+            data = f.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", mimetypes.guess_type(str(f))[0] or "application/octet-stream")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "max-age=604800")   # un fichier d'image ne change jamais
+            self.end_headers()
+            return self.wfile.write(data)
         if path == "/api/gen/models":
             return self._json({"models": sdcpp.models(q.get("kind", "image")), "tags": gen_catalog.TAG_HELP,
                                "families": sdcpp.families(),
@@ -679,6 +697,50 @@ class Handler(BaseHTTPRequestHandler):
             j = jobs.start("gen", f"{what} — {b.get('prompt', '')[:50]}",
                            lambda job: fn(job, b), queue="gen", who=self._who())
             return self._json({"job": j.to_dict(), "ahead": len(jobs.ahead(j))})
+        if path == "/api/studio/create":
+            return self._json(studio.create(b.get("title", ""), b.get("plot", ""), b.get("duree", 60)))
+        if path == "/api/studio/update":
+            return self._json(studio.update(b["id"], b))
+        if path == "/api/studio/delete":
+            studio.delete(b["id"])
+            return self._json({"ok": True})
+        if path == "/api/studio/asset":
+            return self._json(studio.add_asset(b["id"], b.get("name", ""), b.get("data", "")))
+        if path == "/api/studio/asset/update":
+            return self._json(studio.update_asset(b["id"], b["file"], b.get("name"), b.get("note")))
+        if path == "/api/studio/asset/delete":
+            return self._json(studio.delete_asset(b["id"], b["file"]))
+        if path == "/api/studio/model":
+            if not models.find(b.get("id", "")):
+                return self._json({"error": "modèle introuvable"}, 400)
+            studio.set_model(b["id"])
+            return self._json({"model": studio.model_id()})
+        if path == "/api/studio/ai":
+            # le LLM passe par la file « gen » : une génération en cours sur la carte se termine d'abord
+            labels = {"analyse": "lecture de l'idée", "etoffer": "version étoffée", "generer": "génération",
+                      "corriger": "correction", "decrire": "description d'une image"}
+            p = studio.load(b["id"])
+            # 32k suffisent (un découpage complet ≈ 10k jetons) : à 64k, le 27B ne tient plus tout entier sur 24 Go
+            llm = lambda job, need=0: _llm_for_youtube(job, need, studio.model_id(),
+                                                       "menu « Modèle » du mode Expert de l'onglet Vidéo", STUDIO_CTX)
+            j = jobs.start("studio", f"Projet « {p['title']} » — {labels.get(b.get('action'), b.get('action'))}"
+                           + (f" ({b['stage']})" if b.get("stage") and b.get("action") in ("generer", "corriger") else ""),
+                           lambda job: studio.ai(job, llm, b["id"], b["action"], b.get("stage"), b.get("instruction", ""),
+                                                 b.get("index")), queue="gen", who=self._who())
+            return self._json({"job": j.to_dict(), "ahead": len(jobs.ahead(j))})
+        if path == "/api/studio/shot":
+            p = studio.load(b["id"])
+            j = jobs.start("gen", f"Vidéo — {p['title']}, plan {int(b['index']) + 1} (ComfyUI)",
+                           lambda job: studio.shot_video(job, b["id"], int(b["index"])), queue="gen", who=self._who())
+            return self._json({"job": j.to_dict(), "ahead": len(jobs.ahead(j))})
+        if path == "/api/comfyui/install":
+            if jobs.running("comfyui-install"):
+                return self._json({"error": "une installation est déjà en cours"}, 409)
+            j = jobs.start("comfyui-install", "Installation de ComfyUI", comfyui.install)
+            return self._json({"job": j.to_dict()})
+        if path == "/api/comfyui/stop":
+            services.COMFY.stop()
+            return self._json({"ok": True})
         if path == "/api/gen/stop":
             (services.MUSIC if b.get("service") == "music" else services.SD).stop()
             return self._json({"ok": True})
@@ -1120,7 +1182,7 @@ def serve(port=8765, open_browser=True, host="127.0.0.1"):
     orphan = kill_orphan()
     if orphan:
         print(f"un llama-server d'une session précédente (pid {orphan}) a été arrêté", flush=True)
-    for s in (services.SD, services.MUSIC):
+    for s in (services.SD, services.MUSIC, services.COMFY):
         if s.kill_orphan():
             print(f"un {s.name} d'une session précédente a été arrêté", flush=True)
     httpd = ThreadingHTTPServer((host, port), Handler)
@@ -1153,3 +1215,4 @@ def serve(port=8765, open_browser=True, host="127.0.0.1"):
         SERVER.stop()
         services.SD.stop()
         services.MUSIC.stop()
+        services.COMFY.stop()
