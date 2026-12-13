@@ -40,7 +40,9 @@ function studioEngines() {
       ? `<span class="pill ${s.state === 'ready' ? 'ok' : s.state === 'error' ? 'err' : s.state === 'starting' ? 'busy' : ''}">${lbl}</span>
          ${s.state === 'ready' ? `<a class="link small" href="${esc(c.url)}" target="_blank">ouvrir l’interface de ComfyUI</a> <button class="btn small" onclick="stopComfy()">arrêter</button>` : ''}
          ${s.state === 'error' ? `<span class="small muted">${esc(s.error)}</span>` : ''}
-         <button class="btn small" onclick="installComfy()">mettre à jour</button>`
+         <button class="btn small" onclick="installComfy()">mettre à jour</button>
+         ${c.torch_outdated ? `<div class="warn-item">PyTorch ${esc(c.torch)} : ComfyUI tourne bien plus lentement qu’avec CUDA 13, que votre pilote supporte.
+           <button class="btn small primary" onclick="installComfy()">Passer à ${esc(c.torch_cuda)}</button></div>` : ''}`
       : `<span class="muted small">pas installé (≈ 6 Go : Python, PyTorch, ComfyUI et son nœud GGUF)</span> <button class="btn primary small" onclick="installComfy()">Installer ComfyUI</button>`}</div></div>
     <div id="st-comfy-job"></div>
     <div class="grow"><label>Images</label><div>${ST.info.image_model ? `<span class="pill ok">${esc(ST.info.image_model)}</span> <span class="small muted">images de référence des fiches et images de départ des plans (stable-diffusion.cpp)</span>`
@@ -61,7 +63,7 @@ async function studioSetModel(id) {
   try { await api('/api/studio/model', {id}); toast('Modèle du mode Expert enregistré'); ST.info.model = id; } catch (e) { toast(e.message); }
 }
 async function installComfy() {
-  if (!confirm('Installer ou mettre à jour ComfyUI ?\nTéléchargement de plusieurs Go (PyTorch CUDA), quelques minutes.')) return;
+  if (!confirm('Installer ou mettre à jour ComfyUI et PyTorch ?\nTéléchargement de plusieurs Go (PyTorch CUDA), quelques minutes. ComfyUI est arrêté pendant la mise à jour.')) return;
   try { const r = await api('/api/comfyui/install', {}); watchJob(r.job.id, 'st-comfy-job', loadStudio); } catch (e) { toast(e.message); }
 }
 async function stDownload(id, name) {

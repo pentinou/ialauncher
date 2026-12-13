@@ -27,7 +27,7 @@ from .services import COMFY, claim_gpu
 
 REPO = "https://github.com/comfyanonymous/ComfyUI"
 NODES = {"ComfyUI-GGUF": "https://github.com/city96/ComfyUI-GGUF"}   # nœud custom : modèles .gguf
-TORCH_INDEX = "https://download.pytorch.org/whl/cu128"
+TORCH_INDEX = "https://download.pytorch.org/whl/"
 
 
 def app_dir():
@@ -39,11 +39,33 @@ def _python():
     return str(d / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python"))
 
 
+def torch_cuda():
+    """Variante CUDA de PyTorch à installer : cu130 si le pilote NVIDIA la supporte (580 ou
+    plus récent), sinon cu128. ComfyUI n'active ses opérations CUDA optimisées qu'en CUDA 13."""
+    from . import hardware
+    drv = next((g["driver"] for g in hardware.gpus_nvidia() if g.get("driver")), "")
+    try:
+        return "cu130" if int(drv.split(".")[0]) >= 580 else "cu128"
+    except ValueError:   # nvidia-smi muet (lent à répondre) : garder la variante installée
+        return torch_installed().partition("+")[2] or "cu128"
+
+
+def torch_installed():
+    """Version de PyTorch installée dans l'environnement de ComfyUI (ex. 2.11.0+cu128), lue
+    dans site-packages sans lancer Python."""
+    for p in (app_dir() / ".venv").glob("lib*/python*/site-packages/torch-*.dist-info"):
+        return p.name[len("torch-"):-len(".dist-info")]
+    return ""
+
+
 def status():
     d = app_dir()
+    torch = torch_installed()
+    want = torch_cuda()
     return {"installed": (d / ".venv").is_dir() and (d / "custom_nodes" / "ComfyUI-GGUF").is_dir(),
             "dir": str(d), "uv": uv_bin(), "service": COMFY.status(),
-            "url": COMFY.base_url if COMFY.state == "ready" else ""}
+            "url": COMFY.base_url if COMFY.state == "ready" else "",
+            "torch": torch, "torch_cuda": want, "torch_outdated": bool(torch) and not torch.endswith("+" + want)}
 
 
 def install(job):
@@ -67,9 +89,10 @@ def install(job):
         job.set(0.07, "création de l'environnement Python 3.12…")
         _stream_count(job, [uv, "venv", "--python", "3.12", ".venv"], d, 0.07, 0.1)
     py = _python()
-    job.set(0.1, "installation de PyTorch (CUDA) — plusieurs Go, patience")
-    _stream_count(job, [uv, "pip", "install", "--python", py, "torch", "torchvision", "torchaudio",
-                        "--index-url", TORCH_INDEX], d, 0.1, 0.7)
+    cuda = torch_cuda()
+    job.set(0.1, f"installation de PyTorch ({cuda}) — plusieurs Go, patience")
+    _stream_count(job, [uv, "pip", "install", "--upgrade", "--python", py, "torch", "torchvision", "torchaudio",
+                        "--index-url", TORCH_INDEX + cuda], d, 0.1, 0.7)
     if job.cancel_requested:
         return None
     job.set(0.7, "installation des dépendances de ComfyUI…")
