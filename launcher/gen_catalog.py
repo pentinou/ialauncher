@@ -22,6 +22,7 @@ ROLE_LABELS = {
     "model": "checkpoint", "diffusion_model": "modèle de diffusion", "high_noise": "modèle « bruit fort »",
     "vae": "VAE", "audio_vae": "VAE audio", "llm": "encodeur de texte", "llm_vision": "encodeur d'images",
     "t5xxl": "encodeur de texte (UMT5)", "tokenizer": "tokenizer",
+    "lora_high": "LoRA « bruit fort »", "lora_low": "LoRA « bruit faible »",   # Lightning (ComfyUI seul)
 }
 
 GB = 1000 ** 3
@@ -114,6 +115,16 @@ CATALOG = [
      "defaults": {"width": 832, "height": 480, "steps": 10, "high_noise_steps": 8, "cfg": 3.5, "sampler": "euler",
                   "negative": True, "negative_prompt": WAN_NEG, "frames": 33, "fps": 16, "flow_shift": 3.0},
      "features": ["init_image"]},
+    # LoRA « Lightning » de Wan 2.2 A14B (4 étapes au lieu de 10, sans CFG) : servies par ComfyUI
+    # au mode Expert, pas par stable-diffusion.cpp, d'où « hidden » (absentes des listes de modèles).
+    {"id": "wan2.2-t2v-lightning", "family": "wan14b", "kind": "video", "name": "Wan 2.2 T2V Lightning", "license": "Apache 2.0",
+     "hidden": True,
+     "files": {"lora_high": ("lightx2v/Wan2.2-Distill-Loras", "wan2.2_t2v_A14b_high_noise_lora_rank64_lightx2v_4step_1217.safetensors", 0.61 * GB),
+               "lora_low": ("lightx2v/Wan2.2-Distill-Loras", "wan2.2_t2v_A14b_low_noise_lora_rank64_lightx2v_4step_1217.safetensors", 0.61 * GB)}},
+    {"id": "wan2.2-i2v-lightning", "family": "wan14b", "kind": "video", "name": "Wan 2.2 I2V Lightning", "license": "Apache 2.0",
+     "hidden": True,
+     "files": {"lora_high": ("lightx2v/Wan2.2-Distill-Loras", "wan2.2_i2v_A14b_high_noise_lora_rank64_lightx2v_4step_1022.safetensors", 0.63 * GB),
+               "lora_low": ("lightx2v/Wan2.2-Distill-Loras", "wan2.2_i2v_A14b_low_noise_lora_rank64_lightx2v_4step_1022.safetensors", 0.74 * GB)}},
     {"id": "minimax-h3", "family": "minimax", "kind": "video", "name": "MiniMax-H3", "license": "MiniMax H3 Community",
      "tags": ["qualité", "son", "image→vidéo", "très lourd"],
      "blurb": "Le meilleur modèle vidéo ouvert (août 2026) : vidéo ET son stéréo générés ensemble. "

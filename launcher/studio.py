@@ -448,6 +448,17 @@ def set_model(mid):
     engine.save_config(cfg)
 
 
+def fast():
+    """Prises rapides : LoRA Lightning (4 étapes) quand elles sont téléchargées. Oui par défaut."""
+    return engine.load_config().get("studio_fast", True)
+
+
+def set_fast(on):
+    cfg = engine.load_config()
+    cfg["studio_fast"] = bool(on)
+    engine.save_config(cfg)
+
+
 # ---------------------------------------------------------------- images générées (stable-diffusion.cpp)
 
 # Modèles d'image, par préférence : les deux premiers reprennent des images de référence
@@ -575,11 +586,14 @@ def shot_video(job, pid, index):
     shot = p["stages"]["plans"]["items"][index]
     image = str(asset_path(pid, shot["image"])) if shot.get("image") else None
     frames = min(81, 4 * round(float(shot.get("duree") or 3) * FPS / 4) + 1)
-    g, seed = comfyui.wan14b(shot["prompt"], gen_catalog.WAN_NEG, image=image, width=W, height=H, frames=frames, fps=FPS)
+    quick = fast() and comfyui.lightning_installed(image)
+    g, seed = comfyui.wan14b(shot["prompt"], gen_catalog.WAN_NEG, image=image, width=W, height=H, frames=frames, fps=FPS,
+                             fast=quick)
     model = "wan2.2-i2v-a14b" if image else "wan2.2-t2v-a14b"
     try:
         r = comfyui.run(job, g, {"kind": "video", "engine": "comfyui", "model": model, "prompt": shot["prompt"],
-                                 "seed": seed, "frames": frames, "fps": FPS, "projet": p["title"], "plan": index + 1})
+                                 "seed": seed, "frames": frames, "fps": FPS, "projet": p["title"], "plan": index + 1,
+                                 "lightning": quick})
     finally:
         if image:   # la copie de l'image de départ dans input/ de ComfyUI
             (comfyui.app_dir() / "input" / f"ialauncher-{shot['image']}").unlink(missing_ok=True)
