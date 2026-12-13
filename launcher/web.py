@@ -467,7 +467,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/studio":
             return self._json({"projects": studio.projects(), "model": studio.model_id(), "comfy": comfyui.status(),
                                "llm": SERVER.status()["model"] if SERVER.state == "ready" and not SERVER.flyx else None,
-                               "vision": SERVER.state == "ready" and SERVER.vision})
+                               "vision": SERVER.state == "ready" and SERVER.vision,
+                               "image_model": (studio.image_model() or {}).get("name"),
+                               "wan": {m["id"]: m["installed"] for m in sdcpp.models("video")
+                                       if m["id"] in ("wan2.2-t2v-a14b", "wan2.2-i2v-a14b")}})
         if path == "/api/studio/project":
             return self._json(studio.load(q.get("id", "")))
         if path == "/api/studio/asset":
@@ -733,6 +736,27 @@ class Handler(BaseHTTPRequestHandler):
             j = jobs.start("gen", f"Vidéo — {p['title']}, plan {int(b['index']) + 1} (ComfyUI)",
                            lambda job: studio.shot_video(job, b["id"], int(b["index"])), queue="gen", who=self._who())
             return self._json({"job": j.to_dict(), "ahead": len(jobs.ahead(j))})
+        if path == "/api/studio/fiche-image":
+            p = studio.load(b["id"])
+            nom = p["stages"]["personnages"][b["key"]][int(b["index"])]["nom"]
+            j = jobs.start("studio", f"Projet « {p['title']} » — image de référence de « {nom} »",
+                           lambda job: studio.fiche_image(job, b["id"], b["key"], int(b["index"])),
+                           queue="gen", who=self._who())
+            return self._json({"job": j.to_dict(), "ahead": len(jobs.ahead(j))})
+        if path == "/api/studio/shot-image":
+            p = studio.load(b["id"])
+            j = jobs.start("studio", f"Projet « {p['title']} » — image de départ du plan {int(b['index']) + 1}",
+                           lambda job: studio.shot_image(job, b["id"], int(b["index"])), queue="gen", who=self._who())
+            return self._json({"job": j.to_dict(), "ahead": len(jobs.ahead(j))})
+        if path == "/api/studio/shot-image/set":
+            return self._json(studio.set_shot_image(b["id"], int(b["index"]), b.get("file", "")))
+        if path == "/api/studio/take":
+            return self._json(studio.set_take(b["id"], int(b["index"]), b["url"], b["action"]))
+        if path == "/api/studio/montage":
+            p = studio.load(b["id"])   # ffmpeg, sans la carte graphique : pas de file d'attente
+            j = jobs.start("studio", f"Projet « {p['title']} » — montage du film",
+                           lambda job: studio.montage(job, b["id"]), who=self._who())
+            return self._json({"job": j.to_dict()})
         if path == "/api/comfyui/install":
             if jobs.running("comfyui-install"):
                 return self._json({"error": "une installation est déjà en cours"}, 409)
