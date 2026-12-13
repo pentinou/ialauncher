@@ -57,7 +57,8 @@ function visualSkeleton(kind) {
 
 async function loadVisual(kind) {
   const root = $('mode-' + kind);
-  if (!root.dataset.ready) { root.innerHTML = visualSkeleton(kind); root.dataset.ready = '1'; }
+  if (!root.dataset.ready) { root.innerHTML = kind === 'video' ? studioShell(visualSkeleton(kind)) : visualSkeleton(kind); root.dataset.ready = '1'; }
+  if (kind === 'video' && ST.expert) return loadStudio();   // mode Expert : studio.js
   await refreshGenStatus();
   await loadModels(kind);
   loadOutputs(kind);

@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 
 from . import paths, engine, gen_catalog, models, sdcpp, music
-from .services import SD, MUSIC
+from .services import SD, MUSIC, COMFY
 
 
 def _size(p):
@@ -183,8 +183,11 @@ def delete(item_id):
         raise RuntimeError("ce modèle est chargé dans llama-server : arrêtez le serveur d'abord")
     if str(p).startswith(str(music.app_dir().resolve())):
         MUSIC.stop()
+    if str(p).startswith(str((paths.apps_dir() / "ComfyUI").resolve())):
+        COMFY.stop()
     if str(p).startswith(str(paths.diffusion_dir().resolve())) or str(p).startswith(str(paths.engines_dir().resolve())):
         SD.stop()
+        COMFY.stop()
     if p.is_dir():
         shutil.rmtree(p)
     elif p.exists():

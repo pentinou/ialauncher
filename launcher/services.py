@@ -1,5 +1,5 @@
 """Serveurs de génération lancés en arrière-plan (sd-server pour l'image et la vidéo,
-ACE-Step pour la musique) : processus, journal, attente de disponibilité, arrêt.
+ACE-Step pour la musique, ComfyUI pour le mode Expert de la vidéo) : processus, journal, attente de disponibilité, arrêt.
 
 La carte graphique ne peut porter qu'un gros modèle à la fois : avant de démarrer un
 service, claim_gpu() arrête les autres (llama-server compris)."""
@@ -208,6 +208,7 @@ def _terminate(pid, hard=False):
 
 SD = Service("sd-server", "sd-server")
 MUSIC = Service("ace-step", "acestep")
+COMFY = Service("comfyui", "ComfyUI")
 
 
 def claim_gpu(owner):
@@ -218,7 +219,7 @@ def claim_gpu(owner):
     if owner != "llama" and SERVER.proc is not None and SERVER.proc.poll() is None:
         SERVER.stop()
         stopped.append("llama-server")
-    for s in (SD, MUSIC):
+    for s in (SD, MUSIC, COMFY):
         if s.name != owner and s.alive():
             s.stop()
             stopped.append(s.name)

@@ -59,7 +59,8 @@ def status():
             "models": MODELS, "lms": LMS, "service": MUSIC.status()}
 
 
-def install(job):
+def ensure_uv(job):
+    """uv (gestionnaire Python d'Astral), installé s'il manque ; sert aussi à ComfyUI."""
     uv = uv_bin()
     if not uv:
         job.set(0.02, "installation de uv (gestionnaire Python d'Astral)…")
@@ -73,6 +74,11 @@ def install(job):
         uv = uv_bin()
         if not uv:
             raise RuntimeError("uv n'a pas pu être installé (voir le journal)")
+    return uv
+
+
+def install(job):
+    uv = ensure_uv(job)
     d = app_dir()
     git = shutil.which("git")
     if (d / ".git").is_dir() and git:
