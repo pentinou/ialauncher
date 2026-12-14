@@ -23,6 +23,7 @@ import shutil
 import threading
 import time
 import uuid
+from pathlib import Path
 
 from . import engine, paths, youtube
 
@@ -31,7 +32,7 @@ _LOCK = threading.Lock()
 IMG_TYPES = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
 
 SYSTEM = """Tu es scénariste et assistant réalisateur pour de courts films générés par IA : chaque plan dure quelques secondes et est produit par un modèle vidéo (Wan 2.2) à partir d'une description.
-Tu écris en français, sauf les champs « prompt », en anglais.
+Tu écris en français, sauf les champs « prompt » et « sons », en anglais.
 Tu respectes ce que l'auteur a écrit et ses images de référence : tu complètes, tu ne contredis pas, tu ne changes pas ses personnages."""
 
 
@@ -107,6 +108,8 @@ def update(pid, b):
                 p[k] = str(b[k])
         if "duree" in b:
             p["duree"] = max(5, int(b["duree"]))
+        if "narrateur" in b:
+            _speaker(p, "narrateur")["voix"] = str(b["narrateur"])
         st = b.get("stage")
         if st:
             s = p["stages"][st]
@@ -150,8 +153,8 @@ def add_asset(pid, name, data_url):
 
 def asset_path(pid, f):
     p = _dir(pid) / "assets" / f
-    if not re.fullmatch(r"[0-9a-f]{8}\.(png|jpg|webp)", f or "") or not p.exists():
-        raise RuntimeError("image introuvable")
+    if not re.fullmatch(r"[0-9a-f]{8}\.(png|jpg|webp|wav|mp3|ogg|flac|m4a)", f or "") or not p.exists():
+        raise RuntimeError("fichier introuvable")
     return p
 
 
@@ -181,13 +184,13 @@ def delete_asset(pid, f):
 # ---------------------------------------------------------------- LLM
 
 S_STR = {"type": "string"}
-S_PERSO = {"type": "object", "required": ["nom", "role", "apparence", "tenue", "image", "prompt"], "properties": {
-    "nom": S_STR, "role": S_STR, "apparence": S_STR, "tenue": S_STR, "image": S_STR, "prompt": S_STR}}
+S_PERSO = {"type": "object", "required": ["nom", "role", "apparence", "tenue", "voix", "image", "prompt"], "properties": {
+    "nom": S_STR, "role": S_STR, "apparence": S_STR, "tenue": S_STR, "voix": S_STR, "image": S_STR, "prompt": S_STR}}
 S_LIEU = {"type": "object", "required": ["nom", "description", "image", "prompt"], "properties": {
     "nom": S_STR, "description": S_STR, "image": S_STR, "prompt": S_STR}}
-S_PLAN = {"type": "object", "required": ["lieu", "personnages", "action", "camera", "dialogue", "duree", "prompt"],
+S_PLAN = {"type": "object", "required": ["lieu", "personnages", "action", "camera", "dialogue", "sons", "duree", "prompt"],
           "properties": {"lieu": S_STR, "personnages": {"type": "array", "items": S_STR}, "action": S_STR,
-                         "camera": S_STR, "dialogue": S_STR, "duree": {"type": "number"}, "prompt": S_STR}}
+                         "camera": S_STR, "dialogue": S_STR, "sons": S_STR, "duree": {"type": "number"}, "prompt": S_STR}}
 SCHEMAS = {
     "analyse": {"type": "object", "required": ["simple", "remarque", "titre", "histoire"], "properties": {
         "simple": {"type": "boolean"}, "remarque": S_STR, "titre": S_STR, "histoire": S_STR}},
@@ -198,11 +201,12 @@ SCHEMAS = {
 }
 STORY_FORM = ("titre, ton et style visuel, personnages (apparence), lieux, puis le déroulé scène par scène "
               "jusqu'à la fin")
-PERSO_RULES = """Pour chaque personnage : « apparence » = description physique précise et stable (âge, visage, cheveux, corpulence, signes distinctifs), « tenue » = ses vêtements, « image » = le nom de fichier de l'image de référence qui le montre ("" s'il n'y en a pas), « prompt » = sa description visuelle en anglais pour un générateur d'images (sans son nom).
+PERSO_RULES = """Pour chaque personnage : « apparence » = description physique précise et stable (âge, visage, cheveux, corpulence, signes distinctifs), « tenue » = ses vêtements, « voix » = sa voix pour la synthèse vocale (sexe, âge, timbre, ton, débit, accent éventuel), « image » = le nom de fichier de l'image de référence qui le montre ("" s'il n'y en a pas), « prompt » = sa description visuelle en anglais pour un générateur d'images (sans son nom).
 Pour chaque lieu : « description », « image » (fichier de référence ou ""), « prompt » en anglais.
 Une image de référence fait foi : l'apparence la décrit fidèlement."""
 PLAN_RULES = """Un plan = 2 à 5 secondes, une seule action simple, un seul mouvement de caméra.
-« personnages » = les noms (tels que dans les fiches) présents dans le plan ; « camera » = cadrage et mouvement (plan large, gros plan, travelling avant…) ; « dialogue » = réplique dite pendant le plan ou "".
+« personnages » = les noms (tels que dans les fiches) présents dans le plan ; « camera » = cadrage et mouvement (plan large, gros plan, travelling avant…) ; « dialogue » = les répliques dites pendant le plan, une par ligne, au format « Nom : réplique » (le nom de la fiche, ou « Narrateur » pour une voix off), ou "" ; elles doivent tenir dans la durée du plan.
+« sons » = en anglais, ce qu'on entend dans le plan hors paroles et musique (bruits des actions, ambiance du lieu), pour un générateur de bruitages.
 « prompt » = description autonome en anglais pour le modèle vidéo : sujet (avec l'apparence et la tenue complètes des personnages, sans leur nom), action, lieu, lumière, mouvement de caméra, style. Le modèle ne connaît ni l'histoire ni les autres plans : tout ce qui doit se voir est dans le prompt."""
 
 
@@ -326,6 +330,11 @@ Fais le découpage technique de toute l'histoire en environ {n} plans.
     with _LOCK:
         p = load(pid)
         s = p["stages"][stage]
+        if "personnages" in upd:   # la voix créée d'un personnage reste à son nom
+            old = {c["nom"].strip().lower(): c for c in s.get("personnages", [])}
+            for c in upd["personnages"]:
+                o = old.get(c["nom"].strip().lower(), {})
+                c.update({k: o[k] for k in VOICE_KEYS if k in o})
         s.update(upd)
         s["state"] = "propose"
         if action in ("corriger", "etoffer") and instruction:
@@ -624,7 +633,7 @@ def set_take(pid, index, url, action):
         return _save(p)
 
 
-MEDIA = ("image", "videos", "retenue")   # ce qui a été généré pour un plan
+MEDIA = ("image", "videos", "retenue", "voix", "voix_texte", "bruitages")   # ce qui a été généré pour un plan
 
 
 def _keep_media(old, new, index=None):
@@ -641,46 +650,255 @@ def _keep_media(old, new, index=None):
     return new
 
 
+# ---------------------------------------------------------------- son : voix (Qwen3-TTS) et bruitages (ThinkSound)
+
+VOICE_KEYS = ("voix_ref", "voix_texte")   # extrait de la voix d'un personnage (fichier de assets/) et ce qu'il dit
+AUDIO_TYPES = {"audio/wav": "wav", "audio/x-wav": "wav", "audio/wave": "wav", "audio/vnd.wave": "wav",
+               "audio/mpeg": "mp3", "audio/ogg": "ogg", "audio/flac": "flac", "audio/x-flac": "flac",
+               "audio/mp4": "m4a", "audio/x-m4a": "m4a"}
+NARRATEUR = "Voix off de narrateur : homme d'une quarantaine d'années, voix grave, posée et chaleureuse, diction claire."
+NARRATEURS = ("narrateur", "narratrice", "voix off")
+
+
+def _speaker(p, key, i=0):
+    """La fiche qui porte une voix : un personnage (key « personnages », index i) ou le narrateur."""
+    if key == "narrateur":
+        return p.setdefault("narrateur", {"nom": "Narrateur", "voix": NARRATEUR})
+    return p["stages"]["personnages"]["personnages"][i]
+
+
+def _lines(p, shot, warn=None):
+    """Répliques d'un plan : [((key, i), texte)]. Une ligne « Nom : réplique » va au personnage
+    de ce nom ; une ligne sans nom, au seul personnage du plan s'il est seul, sinon au narrateur."""
+    persos = {c["nom"].strip().lower(): ("personnages", i)
+              for i, c in enumerate(p["stages"]["personnages"]["personnages"])}
+    here = [n.strip().lower() for n in shot.get("personnages") or [] if n.strip().lower() in persos]
+    out = []
+    for ln in (shot.get("dialogue") or "").splitlines():
+        ln = ln.strip().lstrip("-–— ")
+        m = re.match(r"([^:«»\"]{1,40}?)\s*:\s*(.+)", ln)
+        who, text = (m.group(1).strip().lower(), m.group(2)) if m else ("", ln)
+        text = text.strip(" «»\"“”")
+        if not text:
+            continue
+        if who in persos:
+            out.append((persos[who], text))
+        elif not who and len(here) == 1:
+            out.append((persos[here[0]], text))
+        else:
+            if who and who not in NARRATEURS and warn:
+                warn(f"« {m.group(1).strip()} » n'a pas de fiche : sa réplique est dite par le narrateur")
+            out.append((("narrateur", 0), text))
+    return out
+
+
+def _first_line(p, key, i):
+    for shot in p["stages"]["plans"]["items"]:
+        for spk, text in _lines(p, shot):
+            if spk == (key, i) or key == "narrateur" == spk[0]:
+                return text
+    return None
+
+
+def _set_voice(pid, key, i, nom, f, texte):
+    with _LOCK:
+        p = load(pid)
+        x = _speaker(p, key, i)
+        if x["nom"] != nom:
+            raise RuntimeError("les fiches ont changé pendant la création de la voix")
+        old = x.get("voix_ref")
+        x["voix_ref"], x["voix_texte"] = f, texte
+        if old and old != f:
+            (_dir(pid) / "assets" / old).unlink(missing_ok=True)
+        return _save(p)
+
+
+def voice_design(job, pid, key, i=0):
+    """Crée la voix d'un personnage (ou du narrateur) d'après la description de sa fiche :
+    un court extrait, qui sert ensuite de modèle pour toutes ses répliques."""
+    from . import sound
+    p = load(pid)
+    x = _speaker(p, key, i)
+    instruct = (x.get("voix") or "").strip() or ". ".join(t for t in (x.get("role"), x.get("apparence")) if t)
+    if not instruct:
+        raise RuntimeError(f"décrivez d'abord la voix de « {x['nom']} »")
+    sample = _first_line(p, key, i) or f"Bonjour, je m'appelle {x['nom']}. Voici ma voix, telle qu'on l'entendra dans le film."
+    f = f"{uuid.uuid4().hex[:8]}.wav"
+    sound.tts(job, [{"mode": "design", "text": sample, "instruct": instruct, "out": str(_dir(pid) / "assets" / f)}])
+    if job.cancel_requested:
+        return None
+    _set_voice(pid, key, i, x["nom"], f, sample)
+    return {"file": f}
+
+
+def voice_upload(pid, key, i, data_url, texte=""):
+    """Votre extrait (quelques secondes d'une voix) devient la voix d'un personnage ; sa
+    transcription, si vous la donnez, rend le clonage plus fidèle."""
+    m = re.match(r"data:([\w/+.-]+);base64,(.*)", data_url or "", re.S)
+    if not m or m.group(1) not in AUDIO_TYPES:
+        raise RuntimeError("fichier audio attendu (WAV, MP3, OGG, FLAC ou M4A)")
+    data = base64.b64decode(m.group(2))
+    if len(data) > 30e6:
+        raise RuntimeError("extrait trop long : quelques secondes suffisent (30 Mo au plus)")
+    f = f"{uuid.uuid4().hex[:8]}.{AUDIO_TYPES[m.group(1)]}"
+    (_dir(pid) / "assets" / f).write_bytes(data)
+    try:
+        return _set_voice(pid, key, i, _speaker(load(pid), key, i)["nom"], f, texte.strip())
+    except Exception:
+        (_dir(pid) / "assets" / f).unlink(missing_ok=True)
+        raise
+
+
+def shot_voice(job, pid, index):
+    """Les répliques d'un plan, dites chacune avec la voix de son personnage (créée d'après sa
+    fiche si elle manque), en un seul fichier."""
+    from . import sound
+    p = load(pid)
+    shot = p["stages"]["plans"]["items"][index]
+    lines = _lines(p, shot, job.logline)
+    if not lines:
+        raise RuntimeError("ce plan n'a pas de dialogue")
+    for spk in dict.fromkeys(spk for spk, _ in lines):
+        x = _speaker(p, *spk)
+        if not x.get("voix_ref") or not (_dir(pid) / "assets" / x["voix_ref"]).exists():
+            job.logline(f"création de la voix de « {x['nom']} » d'après sa fiche")
+            voice_design(job, pid, *spk)
+            if job.cancel_requested:
+                return None
+    p = load(pid)
+    items = []
+    for spk, text in lines:
+        x = _speaker(p, *spk)
+        items.append({"text": text, "ref": str(_dir(pid) / "assets" / x["voix_ref"]), "ref_text": x.get("voix_texte", "")})
+    f = f"{uuid.uuid4().hex[:8]}.wav"
+    sound.tts(job, [{"mode": "clone", "lines": items, "gap": 0.4, "out": str(_dir(pid) / "assets" / f)}])
+    if job.cancel_requested:
+        return None
+    with _LOCK:
+        p = load(pid)
+        plans = p["stages"]["plans"]["items"]
+        if index >= len(plans):
+            (_dir(pid) / "assets" / f).unlink(missing_ok=True)
+            raise RuntimeError("le plan a été retiré entre-temps")
+        old = plans[index].get("voix")
+        plans[index]["voix"], plans[index]["voix_texte"] = f, shot.get("dialogue", "")
+        if old:
+            (_dir(pid) / "assets" / old).unlink(missing_ok=True)
+        _save(p)
+    return {"file": f}
+
+
+def _duration(ff, f):
+    """Durée d'un fichier audio ou vidéo, lue dans l'en-tête affiché par ffmpeg."""
+    import subprocess
+    r = subprocess.run([ff, "-hide_banner", "-i", str(f)], capture_output=True, text=True)
+    m = re.search(r"Duration: (\d+):(\d+):([\d.]+)", r.stderr)
+    if not m:
+        raise RuntimeError(f"durée illisible : {Path(f).name}")
+    return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+
+
+def _take(shot):
+    """URL et fichier de la prise d'un plan qui entre dans le film : la retenue, sinon la dernière."""
+    from . import sdcpp
+    url = shot.get("retenue") or (shot.get("videos") or [None])[-1]
+    f = sdcpp._output_path("video", url.rsplit("/", 1)[-1]) if url else None
+    return (url, f) if f and f.exists() else (None, None)
+
+
+def shot_foley(job, pid, index):
+    """Bruitages de la prise du plan qui entre dans le film, générés à partir de ses images
+    et de la description « sons » du plan (sinon de son prompt)."""
+    from . import comfyui, sound
+    shot = load(pid)["stages"]["plans"]["items"][index]
+    url, v = _take(shot)
+    if not url:
+        raise RuntimeError("ce plan n'a pas encore de prise")
+    desc = (shot.get("sons") or "").strip() or shot["prompt"]
+    f = f"{uuid.uuid4().hex[:8]}.wav"
+    sound.foley(job, v, round(_duration(comfyui.ffmpeg(job), v), 2), desc.split(".")[0][:120],
+                desc + " No music, no speech.", _dir(pid) / "assets" / f)
+    with _LOCK:
+        p = load(pid)
+        plans = p["stages"]["plans"]["items"]
+        if index >= len(plans) or url not in plans[index].get("videos", []):
+            (_dir(pid) / "assets" / f).unlink(missing_ok=True)
+            raise RuntimeError("la prise a été retirée entre-temps")
+        b = plans[index].setdefault("bruitages", {})
+        if b.get(url):
+            (_dir(pid) / "assets" / b[url]).unlink(missing_ok=True)
+        b[url] = f
+        _save(p)
+    return {"file": f}
+
+
 # ---------------------------------------------------------------- montage (ffmpeg)
 
 def montage(job, pid):
     """Le film : la prise retenue de chaque plan (sinon la dernière), dans l'ordre, ramenée
-    au même format, en un MP4 rangé dans la galerie vidéo."""
+    au même format, avec son son : les bruitages de la prise et les répliques du plan (qui
+    commencent 0,3 s après le début du plan ; si elles durent plus que la prise, sa dernière
+    image est prolongée). Le MP4 est rangé dans la galerie vidéo."""
     import subprocess
     import tempfile
     from . import comfyui, sdcpp
     p = load(pid)
-    clips, missing = [], []
+    ff = comfyui.ffmpeg(job)
+    inputs, vs, missing = [], [], []
+
+    def add(f):
+        inputs.append(str(f))
+        return len(inputs) - 1
+
+    norm = f"scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={FPS}"
+    stereo = "aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo"
+    graph = []
     for i, x in enumerate(p["stages"]["plans"]["items"]):
-        url = x.get("retenue") or (x.get("videos") or [None])[-1]
-        f = sdcpp._output_path("video", url.rsplit("/", 1)[-1]) if url else None
-        if f and f.exists():
-            clips.append(f)
-        else:
+        url, clip = _take(x)
+        if not clip:
             missing.append(i + 1)
-    if not clips:
+            continue
+        k, d = len(vs), _duration(ff, clip)
+        voice = _dir(pid) / "assets" / x["voix"] if x.get("voix") else None
+        voice = voice if voice and voice.exists() else None
+        fol = (x.get("bruitages") or {}).get(url)
+        fol = _dir(pid) / "assets" / fol if fol and (_dir(pid) / "assets" / fol).exists() else None
+        length = max(d, 0.6 + _duration(ff, voice)) if voice else d
+        graph.append(f"[{add(clip)}:v]{norm}" + (f",tpad=stop_mode=clone:stop_duration={length - d:.3f}" if length > d else "")
+                     + f"[v{k}]")
+        parts = []
+        if fol:
+            graph.append(f"[{add(fol)}:a]{stereo},volume={0.6 if voice else 1.0}[f{k}]")
+            parts.append(f"[f{k}]")
+        if voice:
+            graph.append(f"[{add(voice)}:a]{stereo},adelay=300:all=1[s{k}]")
+            parts.append(f"[s{k}]")
+        if not parts:
+            graph.append(f"anullsrc=r=44100:cl=stereo[n{k}]")
+            parts.append(f"[n{k}]")
+        mix = f"amix=inputs={len(parts)}:duration=longest:normalize=0," if len(parts) > 1 else ""
+        graph.append("".join(parts) + f"{mix}apad,atrim=0:{length:.3f},asetpts=PTS-STARTPTS[a{k}]")
+        vs.append(k)
+    if not vs:
         raise RuntimeError("aucun plan n'a encore de prise")
     if missing:
         job.logline(f"⚠ plans sans prise, absents du film : {', '.join(map(str, missing))}")
-    ff = comfyui.ffmpeg(job)
-    job.set(0.1, f"assemblage de {len(clips)} plans…")
-    norm = f"scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={FPS}"
-    graph = ";".join(f"[{i}:v]{norm}[v{i}]" for i in range(len(clips)))
-    graph += ";" + "".join(f"[v{i}]" for i in range(len(clips))) + f"concat=n={len(clips)}:v=1:a=0[out]"
+    job.set(0.1, f"assemblage de {len(vs)} plans…")
+    graph.append("".join(f"[v{k}][a{k}]" for k in vs) + f"concat=n={len(vs)}:v=1:a=1[out][aout]")
     with tempfile.TemporaryDirectory() as tmp:
         out = f"{tmp}/film.mp4"
-        cmd = [ff, "-y", "-loglevel", "error"] + sum((["-i", str(c)] for c in clips), []) + [
-            "-filter_complex", graph, "-map", "[out]", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18",
-            "-movflags", "+faststart", out]
+        cmd = [ff, "-y", "-loglevel", "error"] + sum((["-i", f] for f in inputs), []) + [
+            "-filter_complex", ";".join(graph), "-map", "[out]", "-map", "[aout]", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-crf", "18", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", out]
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode:
             raise RuntimeError("ffmpeg : " + (r.stderr.strip()[-400:] or f"code {r.returncode}"))
         data = open(out, "rb").read()
     saved = sdcpp._save("video", data, "mp4", {"kind": "video", "engine": "ffmpeg", "montage": True,
-                                               "projet": p["title"], "plans": len(clips), "seed": 0})
+                                               "projet": p["title"], "plans": len(vs), "seed": 0})
     with _LOCK:
         p = load(pid)
-        p["montage"] = {"url": saved["url"], "at": time.time(), "plans": len(clips), "manquants": missing}
+        p["montage"] = {"url": saved["url"], "at": time.time(), "plans": len(vs), "manquants": missing}
         _save(p)
-    job.set(1.0, f"film assemblé : {len(clips)} plans")
+    job.set(1.0, f"film assemblé : {len(vs)} plans")
     return saved
