@@ -53,6 +53,10 @@ function studioEngines() {
       <label class="small"><input type="checkbox" ${ST.info.fast ? 'checked' : ''} onchange="stSetFast(this.checked)"> Lightning, 4 étapes</label>
       ${[['t2v', 'texte → vidéo', '≈ 1,2 Go'], ['i2v', 'image → vidéo', '≈ 1,4 Go']].map(([k, what, size]) =>
         ST.info.lightning[k] ? `<span class="pill ok">Lightning ${k.toUpperCase()}</span>` : `<button class="btn small" onclick="stDownload('wan2.2-${k}-lightning', 'Wan 2.2 ${k.toUpperCase()} Lightning', '${size}')" title="${what}">télécharger Lightning ${k.toUpperCase()} (${size})</button>`).join(' ')}</div></div>
+    <div class="grow"><label>Voix ${infoTip('<b>Qwen3-TTS</b> (Qwen, Apache 2.0) : chaque personnage a sa voix, créée d’après la description de sa fiche ou clonée sur un extrait que vous fournissez, puis toutes ses répliques sont dites avec elle. Parle français et 9 autres langues.')}</label><div>${ST.info.sound.tts
+      ? '<span class="pill ok">Qwen3-TTS</span>' : `<button class="btn small" onclick="stInstallSound('tts')">installer Qwen3-TTS (≈ 14 Go)</button>`}</div></div>
+    <div class="grow"><label>Bruitages ${infoTip('<b>ThinkSound</b> (Alibaba, Apache 2.0) : il regarde les images de la prise, lit la description des sons du plan et génère les bruits et l’ambiance synchronisés (sans musique ni paroles). Son VAE vient de Stable Audio Open (licence communautaire de Stability AI).')}</label><div>${ST.info.sound.foley
+      ? '<span class="pill ok">ThinkSound</span>' : `<button class="btn small" onclick="stInstallSound('foley')">installer ThinkSound (≈ 30 Go)</button>`}</div></div>
     <div class="grow"><label>Modèle de texte</label><div><select id="st-model" onchange="studioSetModel(this.value)"></select>
       <span class="small muted">${ST.info.llm ? `lancé : ${esc(ST.info.llm.name || ST.info.llm.id || '')}${ST.info.vision ? ' · lit les images' : ''}` : 'chargé à la première demande'}</span></div></div></section>`;
 }
@@ -76,6 +80,10 @@ async function stDownload(id, name, size) {
 }
 async function stSetFast(on) {
   try { ST.info.fast = (await api('/api/studio/fast', {on})).fast; } catch (e) { toast(e.message); }
+}
+async function stInstallSound(what) {
+  if (!confirm(what === 'tts' ? 'Installer Qwen3-TTS (voix) ?\nPyTorch et deux modèles : ≈ 14 Go.' : 'Installer ThinkSound (bruitages) ?\nPyTorch, le modèle et ses encodeurs d’images et de texte : ≈ 30 Go.')) return;
+  try { const r = await api('/api/sound/install', {what}); watchJob(r.job.id, 'st-comfy-job', loadStudio); } catch (e) { toast(e.message); }
 }
 async function stopComfy() { await api('/api/comfyui/stop', {}); loadStudio(); }
 
@@ -127,8 +135,8 @@ function renderProject() {
     <div id="st-job"></div></section>
     ${stAssets(p)}
     ${ST_STAGES.map(([k, label], i) => `<section class="card"><h1><span class="num">${i + 1}</span> ${label} ${stBadge(p.stages[k])}</h1>${stStage(k)}</section>`).join('')}
-    ${stMontage(p)}
-    <section class="card muted"><h1>Son</h1><p class="small">À venir : voix, musique et bruitages des plans.</p></section>`;
+    ${stSound(p)}
+    ${stMontage(p)}`;
   studioModels();
 }
 
@@ -224,7 +232,7 @@ function stFiches(s) {
     ? `<textarea rows="${rows}" style="width:100%" onchange="stItem('${key}', ${i}, '${f}', this.value)">${esc(s[key][i][f])}</textarea>`
     : `<input style="width:100%" value="${esc(s[key][i][f])}" onchange="stItem('${key}', ${i}, '${f}', this.value)">`}</div></div>`;
   const card = (key, i, x) => `<div class="st-item">${x.image ? `<img class="st-ref" src="${assetUrl(x.image)}" alt="">` : ''}
-    ${field(key, i, 'nom', 'Nom')}${key === 'personnages' ? field(key, i, 'role', 'Rôle') + field(key, i, 'apparence', 'Apparence', 3) + field(key, i, 'tenue', 'Tenue', 2) : field(key, i, 'description', 'Description', 3)}
+    ${field(key, i, 'nom', 'Nom')}${key === 'personnages' ? field(key, i, 'role', 'Rôle') + field(key, i, 'apparence', 'Apparence', 3) + field(key, i, 'tenue', 'Tenue', 2) + stVoice(x, 'personnages', i) : field(key, i, 'description', 'Description', 3)}
     <div class="grow"><label>Image de réf.</label><div><select onchange="stItem('${key}', ${i}, 'image', this.value, true)">${opts(x.image)}</select>
       <button class="btn small" onclick="stJob('/api/studio/fiche-image', {key: '${key}', index: ${i}})" title="à partir du prompt de la fiche ; l’image rejoint vos images de référence">🖼 ${x.image ? 'en générer une autre' : 'générer'}</button></div></div>
     ${field(key, i, 'prompt', 'Prompt (anglais)', 2)}
@@ -232,6 +240,29 @@ function stFiches(s) {
     <div class="row-inline"><button class="link small" onclick="stDelItem('${key}', ${i})">retirer</button></div></div>`;
   return `<h2>Personnages</h2>${s.personnages.map((x, i) => card('personnages', i, x)).join('') || '<p class="small muted">aucun</p>'}
     <h2>Lieux</h2>${s.lieux.map((x, i) => card('lieux', i, x)).join('') || '<p class="small muted">aucun</p>'}`;
+}
+
+// voix d'un personnage ou du narrateur : description (Qwen3-TTS la suit), extrait créé ou fourni
+function stVoice(x, key, i) {
+  const desc = key === 'narrateur'
+    ? `<textarea rows="2" style="width:100%" onchange="stUpdate({narrateur: this.value})">${esc(x.voix || '')}</textarea>`
+    : `<textarea rows="2" style="width:100%" placeholder="sexe, âge, timbre, ton, débit… (ex. jeune femme, voix claire et vive, un peu moqueuse)" onchange="stItem('personnages', ${i}, 'voix', this.value)">${esc(x.voix || '')}</textarea>`;
+  return `<div class="grow"><label>Voix ${infoTip('Décrivez la voix, puis « créer la voix » : Qwen3-TTS en fait un court extrait (sa première réplique du film). Écoutez-le ; s’il ne convient pas, changez la description et recommencez. Vous pouvez aussi donner un extrait de quelques secondes d’une vraie voix (la vôtre, avec son accord pour une autre) : écrire ce qu’elle dit rend le clonage plus fidèle. Toutes les répliques du personnage sont dites avec cette voix.')}</label><div style="display:block">${desc}
+    <div class="row-inline">${x.voix_ref ? `<audio src="${assetUrl(x.voix_ref)}" controls preload="none"></audio>` : '<span class="small muted">pas encore de voix</span>'}
+      <button class="btn small" onclick="stJob('/api/studio/voice', {key: '${key}', index: ${i}})">🎙 ${x.voix_ref ? 'recréer' : 'créer'} la voix</button>
+      <label class="btn small">📂 mon extrait<input type="file" accept="audio/*" hidden onchange="stVoiceUpload(this, '${key}', ${i})"></label></div>
+    ${x.voix_ref ? `<div class="small muted">extrait : « ${esc(x.voix_texte || 'sans transcription')} »</div>` : ''}</div></div>`;
+}
+function stVoiceUpload(input, key, index) {
+  const file = input.files[0]; input.value = ''; if (!file) return;
+  const texte = prompt('Que dit-on dans cet extrait ? (facultatif : la transcription rend la voix plus fidèle)', '');
+  if (texte === null) return;
+  const r = new FileReader();
+  r.onload = async () => {
+    try { ST.p = await api('/api/studio/voice/upload', {id: ST.p.id, key, index, data: r.result, texte}); renderProject(); }
+    catch (e) { toast(e.message); }
+  };
+  r.readAsDataURL(file);
 }
 
 function stItem(key, i, f, v, redraw) {
@@ -256,14 +287,15 @@ function stPlans(s) {
       <span class="small muted">${infoTip('Chaque plan devient une tâche de la file « gen » : elles s’enchaînent seules, dans l’ordre. Une prise prend plusieurs minutes.')}</span></div>` + s.items.map((x, i) => `<details class="st-item" ${i < 3 ? 'open' : ''}>
     <summary><b>Plan ${i + 1}</b> · ${esc(x.duree)} s · ${esc(x.lieu)} — <span class="muted">${esc(x.action)}</span>${(x.videos || []).length ? ` · 🎬 ${x.videos.length}` : ''}</summary>
     <div class="grow"><label>Durée</label><div><input type="number" min="1" max="5" step="0.5" value="${esc(x.duree)}" style="width:70px" onchange="stItem('items', ${i}, 'duree', this.value)"> s</div></div>
-    ${f(i, 'lieu', 'Lieu')}${f(i, 'personnages', 'Personnages')}${f(i, 'action', 'Action', 2)}${f(i, 'camera', 'Caméra')}${f(i, 'dialogue', 'Dialogue')}${f(i, 'prompt', 'Prompt (anglais)', 4)}
+    ${f(i, 'lieu', 'Lieu')}${f(i, 'personnages', 'Personnages')}${f(i, 'action', 'Action', 2)}${f(i, 'camera', 'Caméra')}${f(i, 'dialogue', 'Dialogue', 2)}${f(i, 'sons', 'Sons (anglais)', 2)}${f(i, 'prompt', 'Prompt (anglais)', 4)}
     ${fixBox(`st-fix-plan-${i}`, 'plans', i, `consigne pour le plan ${i + 1} seulement`)}
     ${stFrame(x, i)}
     <div class="row-inline"><button class="btn small" onclick="stShot(${i})">🎬 ${x.image ? 'animer l’image de départ (Wan 2.2 I2V)' : 'générer à partir du texte (Wan 2.2 T2V)'}</button><span class="small muted">chaque essai est une nouvelle prise</span>
       <span style="flex:1"></span><button class="link small" onclick="stDelItem('items', ${i})">retirer ce plan</button></div>
     ${(x.videos || []).length ? `<div class="gallery">${x.videos.map(u => `<div class="gthumb st-take ${x.retenue === u ? 'st-kept' : ''}"><video src="${esc(u)}" controls muted preload="metadata"></video>
       <div class="row-inline">${x.retenue === u ? '<b class="small">★ retenue</b>' : `<button class="btn small" onclick="stTake(${i}, '${esc(u)}', 'retenir')">☆ retenir</button>`}
-      <button class="link small" onclick="stTake(${i}, '${esc(u)}', 'retirer')">retirer</button></div></div>`).join('')}</div>` : ''}</details>`).join('');
+      <button class="link small" onclick="stTake(${i}, '${esc(u)}', 'retirer')">retirer</button></div></div>`).join('')}</div>` : ''}
+    ${stShotSound(x, i)}</details>`).join('');
 }
 
 // image de départ d'un plan : générée (avec les images de référence de ses personnages et de son lieu) ou choisie
@@ -304,11 +336,43 @@ async function stAll(what) {
   toast(`${todo.length} tâche${todo.length > 1 ? 's' : ''} en file d’attente`);
 }
 
+// ---- son d'un plan : ses répliques et les bruitages de sa prise (celle du film)
+function stShotSound(x, i) {
+  const take = x.retenue || (x.videos || []).slice(-1)[0], fol = take && (x.bruitages || {})[take];
+  const stale = x.voix && x.voix_texte !== x.dialogue;
+  return `<div class="grow"><label>Son</label><div style="display:block">
+    <div class="row-inline">${x.voix ? `<audio src="${assetUrl(x.voix)}" controls preload="none"></audio>` : ''}
+      <button class="btn small" ${(x.dialogue || '').trim() ? '' : 'disabled title="pas de dialogue dans ce plan"'} onclick="stJob('/api/studio/shot-voice', {index: ${i}})">🎙 ${x.voix ? 'redire' : 'dire'} les répliques</button>
+      ${stale ? '<span class="small" style="color:var(--warn)">le dialogue a changé depuis : à redire</span>' : ''}</div>
+    <div class="row-inline">${fol ? `<audio src="${assetUrl(fol)}" controls preload="none"></audio>` : ''}
+      <button class="btn small" ${take ? '' : 'disabled title="pas encore de prise"'} onclick="stJob('/api/studio/shot-foley', {index: ${i}})">🔊 ${fol ? 'refaire les' : ''} bruitages de la prise${x.retenue ? ' retenue' : ''}</button></div></div></div>`;
+}
+
+// ---- son du film : narrateur et lots
+function stSound(p) {
+  const items = p.stages.plans.items;
+  const talk = items.filter(x => (x.dialogue || '').trim()).length, said = items.filter(x => x.voix && x.voix_texte === x.dialogue).length;
+  const took = items.filter(x => x.retenue || (x.videos || []).length).length, fol = items.filter(x => (x.bruitages || {})[x.retenue || (x.videos || []).slice(-1)[0]]).length;
+  return `<section class="card"><h1><span class="num">4</span> Son ${infoTip('Chaque plan a ses répliques (champ Dialogue, une ligne « Nom : réplique » par personnage ; « Narrateur : … » pour une voix off) et les bruitages de sa prise (champ Sons). Tout s’écoute et se refait plan par plan dans le découpage ; ces boutons lancent les plans qui n’en ont pas encore.')}</h1>
+    ${items.length ? `<p class="small muted">Répliques dites : ${said} plan${said > 1 ? 's' : ''} sur ${talk} avec dialogue · bruitages : ${fol} sur ${took} plan${took > 1 ? 's' : ''} avec une prise.</p>
+    <div class="row-inline"><button class="btn small" onclick="stAllSound('voice')">🎙 dire les répliques manquantes</button><button class="btn small" onclick="stAllSound('foley')">🔊 bruitages manquants</button></div>` : '<p class="small muted">Pas encore de découpage.</p>'}
+    <h2>Narrateur</h2>${stVoice(p.narrateur || {nom: 'Narrateur', voix: ''}, 'narrateur', 0)}</section>`;
+}
+async function stAllSound(what) {
+  const items = ST.p.stages.plans.items, take = (x) => x.retenue || (x.videos || []).slice(-1)[0];
+  const todo = items.map((x, i) => i).filter(i => what === 'voice' ? (items[i].dialogue || '').trim() && !(items[i].voix && items[i].voix_texte === items[i].dialogue)
+                                                                   : take(items[i]) && !(items[i].bruitages || {})[take(items[i])]);
+  if (!todo.length) { toast(what === 'voice' ? 'Toutes les répliques sont dites' : 'Toutes les prises ont leurs bruitages'); return; }
+  if (!confirm(`${todo.length} plan${todo.length > 1 ? 's' : ''} : ${todo.map(i => i + 1).join(', ')}.\n${what === 'voice' ? 'Dire leurs répliques ?' : 'Générer leurs bruitages ? Une à deux minutes par plan.'}`)) return;
+  for (const [n, i] of todo.entries()) await stJob(what === 'voice' ? '/api/studio/shot-voice' : '/api/studio/shot-foley', {index: i}, n > 0);
+  toast(`${todo.length} tâche${todo.length > 1 ? 's' : ''} en file d’attente`);
+}
+
 // ---- montage
 function stMontage(p) {
   const items = p.stages.plans.items, m = p.montage;
   const ok = items.filter(x => (x.videos || []).length).length;
-  return `<section class="card"><h1><span class="num">4</span> Montage ${infoTip('Les plans sont mis bout à bout dans l’ordre du découpage : la prise retenue (★) de chaque plan, sinon sa dernière prise. Le film (MP4) rejoint la galerie vidéo. Un plan sans prise est sauté.')}</h1>
+  return `<section class="card"><h1><span class="num">5</span> Montage ${infoTip('Les plans sont mis bout à bout dans l’ordre du découpage : la prise retenue (★) de chaque plan, sinon sa dernière prise, avec ses bruitages et ses répliques (étape 4). Une réplique plus longue que la prise prolonge sa dernière image. Le film (MP4) rejoint la galerie vidéo. Un plan sans prise est sauté.')}</h1>
     ${items.length ? `<p class="small muted">${ok} plan${ok > 1 ? 's' : ''} sur ${items.length} ont une prise${ok < items.length ? ' : les autres seront absents du film' : ''}.</p>` : '<p class="small muted">Pas encore de découpage.</p>'}
     <div class="row-inline"><button class="btn ${ok ? 'primary' : ''}" ${ok ? '' : 'disabled'} onclick="stJob('/api/studio/montage', {})">🎞 ${m ? 'réassembler' : 'assembler'} le film</button></div>
     ${m ? `<div class="gallery"><div class="gthumb st-take st-film"><video src="${esc(m.url)}" controls preload="metadata"></video>

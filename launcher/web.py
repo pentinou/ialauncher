@@ -17,7 +17,7 @@ from urllib.parse import urlparse, parse_qs, unquote, quote
 
 from . import (hardware, engine, flyx, jobs, journal, models, catalog, estimate, recommend, presets, paths, agents,
                sdcpp, music, gen_catalog, services, storage, civitai, updates, youtube, podcast, cleanup, hermes,
-               comfyui, studio)
+               comfyui, studio, sound)
 from .server import SERVER
 
 UI_DIR = Path(__file__).resolve().parent.parent / "ui"
@@ -472,7 +472,7 @@ class Handler(BaseHTTPRequestHandler):
                                "wan": {m["id"]: m["installed"] for m in sdcpp.models("video")
                                        if m["id"] in ("wan2.2-t2v-a14b", "wan2.2-i2v-a14b")},
                                "lightning": {k: comfyui.lightning_installed(k == "i2v") for k in ("t2v", "i2v")},
-                               "fast": studio.fast()})
+                               "fast": studio.fast(), "sound": sound.status()})
         if path == "/api/studio/project":
             return self._json(studio.load(q.get("id", "")))
         if path == "/api/studio/asset":
@@ -757,6 +757,27 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(studio.set_shot_image(b["id"], int(b["index"]), b.get("file", "")))
         if path == "/api/studio/take":
             return self._json(studio.set_take(b["id"], int(b["index"]), b["url"], b["action"]))
+        if path in ("/api/studio/voice", "/api/studio/shot-voice", "/api/studio/shot-foley"):
+            p, i = studio.load(b["id"]), int(b.get("index") or 0)
+            if path == "/api/studio/voice":
+                nom = "du narrateur" if b["key"] == "narrateur" else f"de « {studio._speaker(p, b['key'], i)['nom']} »"
+                label, fn = f"voix {nom}", lambda job: studio.voice_design(job, b["id"], b["key"], i)
+            elif path == "/api/studio/shot-voice":
+                label, fn = f"répliques du plan {i + 1}", lambda job: studio.shot_voice(job, b["id"], i)
+            else:
+                label, fn = f"bruitages du plan {i + 1}", lambda job: studio.shot_foley(job, b["id"], i)
+            j = jobs.start("studio", f"Projet « {p['title']} » — {label}", fn, queue="gen", who=self._who())
+            return self._json({"job": j.to_dict(), "ahead": len(jobs.ahead(j))})
+        if path == "/api/studio/voice/upload":
+            return self._json(studio.voice_upload(b["id"], b["key"], int(b.get("index") or 0), b.get("data", ""),
+                                                  b.get("texte", "")))
+        if path == "/api/sound/install":
+            if jobs.running("sound-install"):
+                return self._json({"error": "une installation est déjà en cours"}, 409)
+            what = "foley" if b.get("what") == "foley" else "tts"
+            j = jobs.start("sound-install", f"Installation de {'ThinkSound' if what == 'foley' else 'Qwen3-TTS'}",
+                           lambda job: sound.install(job, what))
+            return self._json({"job": j.to_dict()})
         if path == "/api/studio/montage":
             p = studio.load(b["id"])   # ffmpeg, sans la carte graphique : pas de file d'attente
             j = jobs.start("studio", f"Projet « {p['title']} » — montage du film",
