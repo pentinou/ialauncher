@@ -49,7 +49,10 @@ $wsl = $cible + @("--cd", "`"$Dossier`"", "--", "python3", "ondemand.py", "--por
 $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\wsl.exe" -Argument ($wsl -join " ")
 $declencheurs = @(
     (New-ScheduledTaskTrigger -AtStartup),
-    (New-ScheduledTaskTrigger -AtLogOn -User $Compte)   # au cas où le démarrage sans session échoue
+    (New-ScheduledTaskTrigger -AtLogOn -User $Compte),  # au cas où le démarrage sans session échoue
+    # Relance toutes les 5 min (sans effet tant que le portier tourne : IgnoreNew) : si WSL plante,
+    # wsl.exe se termine en erreur et Windows ne la relance pas (RestartCount ne joue qu'au lancement).
+    (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5))
 )
 # S4U : s'exécute même sans session ouverte, sans stocker de mot de passe
 $principal = New-ScheduledTaskPrincipal -UserId $Compte -LogonType S4U -RunLevel Limited
