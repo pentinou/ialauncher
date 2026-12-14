@@ -122,6 +122,15 @@
     <button class="btn" id="btn-stop" onclick="stopServer()" disabled>■ Arrêter</button>
     <span id="server-state" class="muted"></span>
   </div>
+  <div class="row-inline opt-bar">
+    <button class="btn" id="btn-optimize" onclick="optimizeModel()">⚡ Optimiser</button>
+    <label class="small muted">marge de VRAM laissée libre
+      <input type="range" id="opt-margin" min="512" max="2048" step="128" value="1024" oninput="setOptMargin(this.value)" style="width:140px">
+      <b id="opt-margin-v">1,0 Go</b></label>
+    <span class="i-tip" tabindex="0" role="button" aria-label="explications">i<span class="i-txt">L'optimisation charge vraiment le modèle plusieurs fois (quelques minutes) pour trouver le réglage le plus rapide qui tient sur <b>cette</b> machine, selon l'objectif choisi en 3 : le plus de poids possible sur la carte graphique en gardant la marge choisie, puis le décodage spéculatif (MTP) et le cache d'experts gardés seulement s'ils accélèrent vraiment. Sous 2 jetons/s, le modèle est déclaré trop lent. Le résultat est enregistré et repris quand vous choisissez de nouveau ce modèle. La marge protège des plantages quand Windows, un autre programme ou une image envoyée au modèle demande de la VRAM : moins de marge = un peu plus rapide, mais plus risqué.</span></span>
+  </div>
+  <div id="opt-info"></div>
+  <div id="opt-job"></div>
   <div id="server-links" class="hidden small"></div>
   <div id="actual" class="hidden"></div>
   <details class="log"><summary>Journal de llama-server</summary><pre id="log"></pre></details>

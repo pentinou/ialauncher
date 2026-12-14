@@ -17,7 +17,7 @@ from urllib.parse import urlparse, parse_qs, unquote, quote
 
 from . import (hardware, engine, flyx, jobs, journal, models, catalog, estimate, recommend, presets, paths, agents,
                sdcpp, music, gen_catalog, services, storage, civitai, updates, youtube, podcast, cleanup, hermes,
-               comfyui, studio, sound)
+               comfyui, studio, sound, optimize)
 from .server import SERVER
 
 UI_DIR = Path(__file__).resolve().parent.parent / "ui"
@@ -445,6 +445,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/hf/profile":
             p = models.profile_remote(q["repo"], q["file"], int(q.get("size") or 0))
             return self._json({"profile": _slim(p)})
+        if path == "/api/optimize":   # réglage mesuré pour ce modèle et cet objectif ({} sans)
+            m = models.find(q.get("id", ""))
+            return self._json((optimize.get(m, q.get("goal", "balanced"), hw_inventory()) if m else None) or {})
         if path == "/api/presets":
             return self._json(presets.list_all())
         if path == "/api/server":
@@ -622,6 +625,21 @@ class Handler(BaseHTTPRequestHandler):
             r = recommend.recommend(p, hw, b.get("goal", "balanced"), _draft_profile(cfg), cfg)
             r["profile"] = _slim(p)
             return self._json(r)
+        if path == "/api/optimize":
+            m = models.find(b["model"].get("id", "")) if b.get("model") else None
+            if not m:
+                return self._json({"error": "le modèle doit être sur le disque pour être optimisé"}, 400)
+            if jobs.running("optimize"):
+                return self._json({"error": "une optimisation est déjà en cours"}, 409)
+            goal = b.get("goal", "balanced")
+            margin = min(2048, max(512, int(b.get("margin_mib") or 1024))) * 1024 ** 2
+            p, _, hw, cfg = _estimate_ctx({"id": m["id"]}, {})
+            cfg = recommend.recommend(p, hw, goal, None, cfg)["cfg"]
+            cfg.update(port=int(b.get("port") or 8080), extra_args=b.get("extra_args") or "")
+            j = jobs.start("optimize", f"Optimisation — {m['name']}",
+                           lambda job: optimize.run(job, m, p, cfg, goal, margin, hw_inventory()),
+                           queue="gen", who=self._who())
+            return self._json({"job": j.to_dict()})
         if path == "/api/fit":
             return self._json(_run_fit(b))
         if path == "/api/cmdline":

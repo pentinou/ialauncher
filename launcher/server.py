@@ -20,6 +20,8 @@ MiB = 1024 ** 2
 
 def port_free(port, host="127.0.0.1"):
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        if sys.platform != "win32":   # un port en TIME_WAIT (serveur qu'on vient d'arrêter) est libre ;
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)   # sous Windows, l'option volerait un port pris
         try:
             s.bind((host, port))
             return True
@@ -56,6 +58,8 @@ def build_args(cfg, model_path, mmproj=None, alias=None):
         a += ["--cpu-moe"]
     elif int(cfg.get("n_cpu_moe") or 0) > 0:
         a += ["--n-cpu-moe", str(int(cfg["n_cpu_moe"]))]
+    if int(cfg.get("moe_cache_mib") or 0) > 0:
+        a += ["--moe-cache-mib", str(int(cfg["moe_cache_mib"]))]
     if int(cfg.get("n_cpu_ffn") or 0) > 0:
         a += ["--n-cpu-ffn", str(int(cfg["n_cpu_ffn"]))]
     if int(cfg.get("threads") or 0) > 0:

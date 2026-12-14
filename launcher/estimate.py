@@ -111,6 +111,8 @@ def estimate(p, cfg, hw, draft_profile=None):
             vram["kv"] += kv
         else:
             ram["kv"] += kv
+    if has_gpu and not flyx and n_cpu_moe:   # cache en VRAM des experts gardés en RAM
+        vram["experts"] += _int(cfg.get("moe_cache_mib")) * MiB
     if flyx and has_gpu:
         vram["weights"] += p["token_embd"] + p["other"] + p["output"]
     else:
