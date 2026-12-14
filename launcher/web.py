@@ -600,6 +600,9 @@ class Handler(BaseHTTPRequestHandler):
             if j:
                 j.cancel_requested = True
             return self._json({"ok": bool(j)})
+        if path == "/api/models/delete":
+            models.delete(b["id"])
+            return self._json({"ok": True})
         if path == "/api/models/dirs":
             d = b.get("path", "")
             if not os.path.isdir(d):
@@ -830,6 +833,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(sdcpp.flag_output(b["kind"], b["name"], "adult", bool(b.get("adult"))))
         if path == "/api/gen/outputs/delete":
             sdcpp.delete_output(b["kind"], b["name"])
+            return self._json({"ok": True})
+        if path == "/api/gen/models/delete":   # menu « ⋯ » d'une carte : même suppression que l'onglet Stockage
+            i = "catalog:" + b["id"] if b.get("id") else cleanup._item_of(b.get("path"))
+            if not i:
+                raise RuntimeError("fichier utilisé en place (WebUI, autre dossier) : supprimez-le depuis ce programme")
+            storage.delete(i)
             return self._json({"ok": True})
         if path == "/api/storage/delete":
             storage.delete(b["id"])

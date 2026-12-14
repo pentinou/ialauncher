@@ -97,18 +97,27 @@
   <div class="reco-bar">
     <div>
       <b>Configuration automatique</b>
-      <span class="muted small">— le launcher part de l'idéal (tout sur le GPU) et ne sacrifie que le nécessaire, dans l'ordre le moins coûteux.</span>
+      <span class="muted small">— appliquée dès que vous choisissez le modèle ou l'objectif : celle mesurée sur cette machine si le modèle a été optimisé, sinon celle calculée (le launcher part de l'idéal, tout sur le GPU, et ne sacrifie que le nécessaire, dans l'ordre le moins coûteux).</span>
     </div>
     <div class="row-inline">
-      <select id="goal">
+      <label class="small muted" for="goal">Objectif</label>
+      <select id="goal" onchange="autoCfg()">
         <option value="balanced">Équilibrée</option>
         <option value="speed">Vitesse maximale</option>
         <option value="context">Contexte le plus long</option>
         <option value="agent">Agent de code (Claude Code, Codex…)</option>
       </select>
-      <button class="btn primary" onclick="recommendCfg()">Proposer la configuration optimale</button>
     </div>
   </div>
+  <div class="row-inline opt-bar">
+    <button class="btn primary" id="btn-optimize" onclick="optimizeModel()">⚡ Optimiser</button>
+    <label class="small muted">marge de VRAM laissée libre
+      <input type="range" id="opt-margin" min="512" max="2048" step="128" value="1024" oninput="setOptMargin(this.value)" style="width:140px">
+      <b id="opt-margin-v">1,0 Go</b></label>
+    <span class="i-tip" tabindex="0" role="button" aria-label="explications">i<span class="i-txt">L'optimisation charge vraiment le modèle plusieurs fois (quelques minutes) pour trouver le réglage le plus rapide qui tient sur <b>cette</b> machine, selon l'objectif choisi ci-dessus : le plus de poids possible sur la carte graphique en gardant la marge choisie, puis le décodage spéculatif (MTP) et le cache d'experts gardés seulement s'ils accélèrent vraiment. Sous 2 jetons/s, le modèle est déclaré trop lent. Le résultat est enregistré et repris quand vous choisissez de nouveau ce modèle. La marge protège des plantages quand Windows, un autre programme ou une image envoyée au modèle demande de la VRAM : moins de marge = un peu plus rapide, mais plus risqué.</span></span>
+  </div>
+  <div id="opt-info"></div>
+  <div id="opt-job"></div>
   <div id="why" class="why hidden"></div>
   <div id="settings"></div>
 </section>
@@ -122,15 +131,6 @@
     <button class="btn" id="btn-stop" onclick="stopServer()" disabled>■ Arrêter</button>
     <span id="server-state" class="muted"></span>
   </div>
-  <div class="row-inline opt-bar">
-    <button class="btn" id="btn-optimize" onclick="optimizeModel()">⚡ Optimiser</button>
-    <label class="small muted">marge de VRAM laissée libre
-      <input type="range" id="opt-margin" min="512" max="2048" step="128" value="1024" oninput="setOptMargin(this.value)" style="width:140px">
-      <b id="opt-margin-v">1,0 Go</b></label>
-    <span class="i-tip" tabindex="0" role="button" aria-label="explications">i<span class="i-txt">L'optimisation charge vraiment le modèle plusieurs fois (quelques minutes) pour trouver le réglage le plus rapide qui tient sur <b>cette</b> machine, selon l'objectif choisi en 3 : le plus de poids possible sur la carte graphique en gardant la marge choisie, puis le décodage spéculatif (MTP) et le cache d'experts gardés seulement s'ils accélèrent vraiment. Sous 2 jetons/s, le modèle est déclaré trop lent. Le résultat est enregistré et repris quand vous choisissez de nouveau ce modèle. La marge protège des plantages quand Windows, un autre programme ou une image envoyée au modèle demande de la VRAM : moins de marge = un peu plus rapide, mais plus risqué.</span></span>
-  </div>
-  <div id="opt-info"></div>
-  <div id="opt-job"></div>
   <div id="server-links" class="hidden small"></div>
   <div id="actual" class="hidden"></div>
   <details class="log"><summary>Journal de llama-server</summary><pre id="log"></pre></details>
@@ -141,7 +141,7 @@
   <h1><span class="num">5</span> Outils de code : Claude Code, Codex, OpenCode <span class="i-tip" tabindex="0" role="button" aria-label="explications">i<span class="i-txt">Ces agents parlent à un serveur de modèle par une API. llama-server expose nativement les trois dialectes qu'ils attendent (<code>/v1/messages</code> pour Claude Code, <code>/v1/responses</code> pour Codex, <code>/v1/chat/completions</code> pour OpenCode) : il suffit de leur dire où est le serveur, par des variables d'environnement au lancement — <b>aucun de vos fichiers de configuration n'est modifié</b>. Un agent a trois exigences : un modèle qui sait <b>appeler des outils</b> (lire, écrire, exécuter), un <b>contexte long</b> (le seul prompt système de Claude Code fait ~15 000 jetons, et tout l'historique est renvoyé à chaque tour) et un <b>traitement du prompt rapide</b> (c'est ce qui domine, plus que la génération).</span></span></h1>
   <div id="agents-check"></div>
   <div class="row-inline">
-    <button class="btn" onclick="$('goal').value='agent'; recommendCfg()">Configurer les réglages pour un agent</button>
+    <button class="btn" onclick="$('goal').value='agent'; autoCfg()">Configurer les réglages pour un agent</button>
     <button class="btn" id="btn-tooltest" onclick="testToolCall()">Tester l'appel d'outil</button>
     <span id="tooltest-out" class="small"></span>
   </div>

@@ -38,6 +38,7 @@ const S = {
   server: null,
   chat: [],
   helpOpen: new Set(),
+  optRunning: false,  // une optimisation tourne (⚡ Optimiser grisé)
 };
 
 // ------------------------------------------------------------------ machine
@@ -228,9 +229,24 @@ function renderLocalModels() {
   if (!S.models.length) { $('models-local').innerHTML = '<p class="muted">Aucun fichier .gguf trouvé. Passez par le catalogue pour en télécharger un.</p>'; return; }
   $('models-local').innerHTML = '<div class="mlist">' + S.models.map(m => `
     <div class="mitem ${S.model && S.model.id === m.id ? 'sel' : ''}" onclick="selectLocal('${m.id}')">
+      <button class="gmore" title="options" onclick="event.stopPropagation(); gMenu(this)">⋯</button>
+      <div class="gmenu hidden" onclick="event.stopPropagation()">${m.kind === 'launcher'
+        ? `<button onclick="deleteLocal('${m.id}')">🗑 Supprimer</button>`
+        : `<span class="small muted">Utilisé en place (${esc(m.source)}) : à supprimer depuis ce programme</span>`}</div>
       <div class="n">${esc(m.name)}</div>
       <div class="s"><span>${fmtG(m.size)}</span><span class="badge">${esc(m.source)}</span>${m.mmproj ? '<span class="badge acc">vision</span>' : ''}${m.draft ? '<span class="badge warn" title="brouillon pour le décodage spéculatif, à choisir dans les réglages avancés — pas un modèle à lancer seul">brouillon MTP</span>' : ''}${m.shards > 1 ? `<span class="badge">${m.shards} fragments</span>` : ''}</div>
     </div>`).join('') + '</div>';
+}
+async function deleteLocal(id) {
+  const m = S.models.find(x => x.id === id); if (!m) return;
+  if (!confirm(`Supprimer « ${m.name} » (${fmtG(m.size)}) du disque ?`)) return;
+  try { await api('/api/models/delete', {id}); toast('Supprimé'); } catch (e) { toast(e.message, 6000); return; }
+  if (S.model && S.model.id === id) {   // c'était le modèle choisi : plus rien à régler ni à lancer
+    Object.assign(S, {model: null, modelInfo: null, profile: null, cfg: null, est: null});
+    ['model-selected', 'memory', 'warnings', 'opt-info'].forEach(x => { $(x).innerHTML = ''; });
+    $('why').classList.add('hidden'); $('cmdline').textContent = '—'; renderSettings();
+  }
+  refreshModels();
 }
 async function selectLocal(id) {
   const m = S.models.find(x => x.id === id);
@@ -243,7 +259,7 @@ async function selectLocal(id) {
     S.profile = d.profile;
     renderProfile();
     if (!S.cfg) S.cfg = defaultCfg();
-    if (!(await applyOptimized())) await recommendCfg(true);
+    await autoCfg();
     renderAgents();
   } catch (e) { $('model-selected').innerHTML = `<div class="warn-item error">${esc(e.message)}</div>`; }
 }
@@ -457,6 +473,7 @@ const KV_COMBOS = [['f16', 'f16', 'f16 / f16 — précision d’origine'], ['q8_
 const CTX_STEPS = [2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144];
 
 function renderSettings() {
+  syncOptBtn();
   const c = S.cfg, p = S.profile;
   if (!c) { $('settings').innerHTML = '<p class="muted">Choisissez d’abord un modèle.</p>'; return; }
   const nl = p ? p.n_layer : 0, hasGpu = S.hw && S.hw.gpus.length;
@@ -540,7 +557,7 @@ function toggleDevice(idx, on) {
 function onCfgChange() {
   document.querySelector('#adv') && (S.advOpen = !$('adv').classList.contains('hidden'));
   const why = $('why');
-  if (!why.classList.contains('hidden') && !why.querySelector('.stale')) why.insertAdjacentHTML('afterbegin', '<div class="stale muted small">Réglages modifiés à la main depuis cette proposition — la jauge ci-dessus reflète vos valeurs, pas celles-ci.</div>');
+  if (!why.classList.contains('hidden') && !why.querySelector('.stale')) why.insertAdjacentHTML('afterbegin', '<div class="stale muted small"><span class="badge warn">modifiée à la main</span> La jauge ci-dessus reflète vos valeurs, pas la configuration décrite ici. <button class="link small" onclick="autoCfg()">↺ revenir à l’automatique</button></div>');
   renderSettings();
   runEstimate();
   updateCmdline();
@@ -640,6 +657,8 @@ async function runFit() {
 }
 
 // ------------------------------------------------------------------ recommandation
+// configuration automatique : celle mesurée pour cet objectif si le modèle a été optimisé, sinon celle calculée
+async function autoCfg() { if (!(await applyOptimized())) await recommendCfg(true); }
 async function recommendCfg(silent) {
   if (!S.model) { toast('Choisissez d’abord un modèle'); return; }
   try {
@@ -648,7 +667,7 @@ async function recommendCfg(silent) {
     S.cfg = Object.assign(r.cfg, keep);
     S.est = r.estimate;
     $('why').classList.remove('hidden');
-    $('why').innerHTML = `<b>${esc(r.verdict)}</b><ul>${r.why.map(w => `<li><b class="p">${esc(labelOf(w.param))}</b> — ${esc(w.text)}</li>`).join('')}</ul>`;
+    $('why').innerHTML = `<span class="badge">calculée (estimation)</span> <b>${esc(r.verdict)}</b><ul>${r.why.map(w => `<li><b class="p">${esc(labelOf(w.param))}</b> — ${esc(w.text)}</li>`).join('')}</ul>`;
     renderSettings(); renderMemory(); updateCmdline();
     if (!silent) toast('Configuration proposée appliquée');
   } catch (e) { toast('Erreur : ' + e.message); }
@@ -715,18 +734,24 @@ function setOptMargin(v) {
   $('opt-margin').value = v; localStorage.optMargin = v;
   $('opt-margin-v').textContent = (v / 1024).toFixed(1).replace('.', ',') + ' Go';
 }
+// ⚡ Optimiser : grisé pendant une optimisation, et tant que le modèle n'est pas téléchargé (il faut le charger)
+function syncOptBtn() {
+  const b = $('btn-optimize'), dl = !!(S.model && S.model.id);
+  b.disabled = S.optRunning || !dl;
+  b.title = dl ? '' : 'Téléchargez d’abord le modèle : l’optimisation le charge vraiment';
+}
 async function optimizeModel() {
   if (!S.model || !S.model.id) { toast('Le modèle doit être téléchargé avant d’être optimisé'); return; }
   if (S.server && ['ready', 'starting'].includes(S.server.state) && !confirm('Le modèle lancé sera arrêté : l’optimisation le recharge plusieurs fois (quelques minutes). Continuer ?')) return;
   try {
     const r = await api('/api/optimize', {model: S.model, goal: $('goal').value, margin_mib: +$('opt-margin').value,
       port: S.cfg ? S.cfg.port : 8080, extra_args: S.cfg ? S.cfg.extra_args : ''});
-    $('btn-optimize').disabled = true;
+    S.optRunning = true; syncOptBtn();
     watchJob(r.job.id, 'opt-job', optimizeDone);
   } catch (e) { toast('Erreur : ' + e.message, 6000); }
 }
 async function optimizeDone(j) {
-  $('btn-optimize').disabled = false;
+  S.optRunning = false; syncOptBtn();
   pollServer();
   if (j.state === 'done' && S.model && S.model.id) await applyOptimized();
 }
@@ -743,7 +768,7 @@ async function applyOptimized() {
   if (o.trop_lent) { $('opt-info').innerHTML = `<div class="warn-item warn">⚠ Optimisé le ${when} : trop lent sur cette machine (${String(o.tg).replace('.', ',')} jeton/s au mieux). Prenez une quantification plus petite ou un modèle plus petit.</div>`; return false; }
   S.cfg = Object.assign(defaultCfg(), o.cfg);
   $('why').classList.remove('hidden');
-  $('why').innerHTML = `<b>⚡ Réglage mesuré par l’optimisation du ${when} : ${String(o.tg).replace('.', ',')} jetons/s en génération, ${Math.round(o.pp)} jetons/s en lecture du prompt${o.libre ? `, ${(o.libre / 1024 ** 3).toFixed(1).replace('.', ',')} Go de VRAM libres` : ''}.</b>
+  $('why').innerHTML = `<span class="badge acc">⚡ mesurée</span> <b>Réglage mesuré par l’optimisation du ${when} : ${String(o.tg).replace('.', ',')} jetons/s en génération, ${Math.round(o.pp)} jetons/s en lecture du prompt${o.libre ? `, ${(o.libre / 1024 ** 3).toFixed(1).replace('.', ',')} Go de VRAM libres` : ''}.</b>
     <button class="link small" onclick="recommendCfg()">revenir à la configuration calculée</button>`;
   renderSettings(); runEstimate(); updateCmdline();
   return true;
@@ -935,7 +960,7 @@ async function keepItem(btn, always) {
     // reprend les tâches en cours (ex. compilation lancée avant un rechargement de page)
     const jobs = await api('/api/jobs');
     for (const j of jobs.filter(j => j.state === 'running' && ['engine', 'download', 'analyze'].includes(j.kind))) watchJob(j.id, j.kind === 'engine' ? 'engine-job' : 'dl-job', j.kind === 'engine' ? refreshEngine : refreshModels);
-    for (const j of jobs.filter(j => j.state === 'running' && j.kind === 'optimize')) { $('btn-optimize').disabled = true; watchJob(j.id, 'opt-job', optimizeDone); }
+    for (const j of jobs.filter(j => j.state === 'running' && j.kind === 'optimize')) { S.optRunning = true; syncOptBtn(); watchJob(j.id, 'opt-job', optimizeDone); }
     // lien direct : ?select=<id de modèle local> ou ?repo=<dépôt HF>
     const q = new URLSearchParams(location.search);
     if (q.get('select')) await selectLocal(q.get('select'));
