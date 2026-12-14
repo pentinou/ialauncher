@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -176,6 +177,28 @@ def find(model_id):
         if m["id"] == model_id:
             return m
     return None
+
+
+def delete(model_id):
+    """Supprime un modèle téléchargé par le launcher (menu « ⋯ » de sa carte) : ses fragments,
+    et son dossier s'il n'y reste plus d'autre modèle (mmproj compris). Les modèles d'Ollama,
+    de LM Studio ou des dossiers ajoutés sont lus en place : jamais supprimés d'ici."""
+    m = find(model_id)
+    if not m:
+        raise RuntimeError("modèle introuvable")
+    if m["kind"] != "launcher":
+        raise RuntimeError(f"modèle utilisé en place ({m['source']}) : supprimez-le depuis ce programme")
+    from .server import SERVER
+    if SERVER.proc is not None and SERVER.proc.poll() is None and SERVER.model and \
+            Path(SERVER.model.get("path", "")).resolve() == Path(m["path"]):
+        raise RuntimeError("ce modèle est chargé dans llama-server : arrêtez le serveur d'abord")
+    p = Path(m["path"])
+    s = RE_SHARD.search(p.name)
+    for f in (sorted(p.parent.glob(p.name[:s.start()] + "-*-of-" + s.group(2) + ".gguf")) if s else [p]):
+        f.unlink()
+    d = p.parent
+    if d != paths.models_dir() and not any(f for f in d.iterdir() if f.suffix in (".gguf", ".part") and not _is_mmproj(f.name)):
+        shutil.rmtree(d)
 
 
 def models_dir_bytes():

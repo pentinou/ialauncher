@@ -135,9 +135,21 @@ const ckImg = (kind, m) => adultCard(kind, m.id) ? '' : m.local ? pimg(kind, pre
 // cartes marquées 18+ à la main (menu « ⋯ ») : image masquée avec la case « Masquer le contenu adulte »
 const adultKeys = (kind) => (G.prev[kind] || {}).adult || [];
 const adultCard = (kind, key) => !G.nsfw && adultKeys(kind).includes(key);
-function cardMenu(kind, key) {
+// del : {id} (modèle du catalogue) ou {path} (checkpoint ou LoRA téléchargé), + label et size ; absent = rien à supprimer d'ici
+function cardMenu(kind, key, del) {
   return `<button class="gmore" title="options" onclick="event.stopPropagation(); gMenu(this)">⋯</button>
-    <div class="gmenu hidden" onclick="event.stopPropagation()"><label title="image adulte : masquée quand la case « Masquer le contenu adulte » est cochée"><input type="checkbox" ${adultKeys(kind).includes(key) ? 'checked' : ''} data-key="${esc(key)}" onchange="setAdultCard('${kind}', this.dataset.key, this.checked)"> 🔞 image 18+</label></div>`;
+    <div class="gmenu hidden" onclick="event.stopPropagation()"><label title="image adulte : masquée quand la case « Masquer le contenu adulte » est cochée"><input type="checkbox" ${adultKeys(kind).includes(key) ? 'checked' : ''} data-key="${esc(key)}" onchange="setAdultCard('${kind}', this.dataset.key, this.checked)"> 🔞 image 18+</label>
+    ${del ? `<button data-id="${esc(del.id || '')}" data-path="${esc(del.path || '')}" data-label="${esc(del.label)}" data-size="${del.size || 0}" onclick="delGenModel('${kind}', this.dataset)">🗑 Supprimer</button>` : ''}</div>`;
+}
+// catalogue : dès qu'un de ses fichiers est là ; checkpoint ou LoRA : seulement ceux venus de Civitai (ceux de la WebUI sont lus en place)
+const genDel = (m) => !m ? null : !m.local && m.files ? ((m.installed || m.files.some(f => f.present)) ? {id: m.id, label: m.name, size: m.size} : null)
+  : m.source === 'Civitai' && m.path ? {path: m.path, label: m.name, size: m.size} : null;
+async function delGenModel(kind, d) {
+  if (!confirm(`Supprimer « ${d.label} »${+d.size ? ` (${fmtGB(+d.size)})` : ''} du disque ?${d.id ? '\nLes fichiers partagés avec un autre modèle téléchargé sont gardés.' : ''}`)) return;
+  try { await api('/api/gen/models/delete', d.id ? {id: d.id} : {path: d.path}); toast('Supprimé'); } catch (e) { toast(e.message, 6000); return; }
+  const sel = G.sel[kind];
+  if (sel && (sel.id === d.id || sel.path === d.path)) { G.sel[kind] = null; LS.set('model.' + kind, ''); }
+  await loadModels(kind); if (G.sel[kind]) loadLoras(kind);
 }
 async function setAdultCard(kind, key, adult) {
   let r; try { r = await api('/api/gen/adult-card', {key, adult}); } catch (e) { toast(e.message); return; }
@@ -201,7 +213,7 @@ function renderModels(kind) {
       : `<span class="muted small">${ck.length} checkpoint${ck.length > 1 ? 's' : ''} sur ce PC</span>`;
     const img = adultCard(kind, n.key) ? '' : e ? ckImg(kind, e) : ck.map(m => ckImg(kind, m)).find(Boolean);
     return `<div class="mcard ${n.key === cur.key ? 'sel' : ''} ${(e ? e.installed : nInst) ? '' : 'dim'}" data-key="${esc(n.key)}" onclick="pickNode('${kind}', this.dataset.key)">
-      ${cardMenu(kind, n.key)}
+      ${cardMenu(kind, n.key, genDel(e))}
       <div class="mimg">${img ? `<img src="${esc(img)}" loading="lazy" alt="">` : `<span>${esc(n.name.slice(0, 2))}</span>`}</div>
       <div class="n">${esc(n.name)}${e ? ` <span class="badge">${esc(e.license)}</span>` : ''}${e && e.added ? ` <span class="badge acc" title="ajouté ou validé dans l’onglet Mises à jour / Civitai">nouveau · ${esc(e.added)}</span>` : ''}</div>
       ${e ? `<div class="s">${e.tags.map(t => `<span class="badge" title="${esc((G.tags || {})[t] || '')}">${esc(t)}</span>`).join('')}</div>` : ''}
@@ -221,7 +233,7 @@ function renderModels(kind) {
   const ckCard = (m) => {
     const official = !m.local, on = sel && sel.id === m.id, pv = official ? null : prevF(kind, m.path), img = ckImg(kind, m), base = baseOf(kind, m);
     return `<div class="mcard ck ${on ? 'sel' : ''} ${m.installed ? '' : 'dim'}" data-id="${esc(m.id)}" onclick="pickCkpt('${kind}', this.dataset.id)" title="${esc((m.path || '') + (m.blurb ? '\n' + m.blurb : ''))}">
-      ${cardMenu(kind, m.id)}
+      ${cardMenu(kind, m.id, genDel(m))}
       <div class="mimg">${img ? `<img src="${esc(img)}" loading="lazy" alt="">` : `<span>${official ? '★' : '◆'}</span>`}</div>
       <div class="n">${official ? 'Poids d’origine' : esc(m.name)}${m.version ? ` <span class="muted small">${esc(m.version)}</span>` : ''}</div>
       ${pv && pv.found && m.source !== 'Civitai' ? `<div class="small muted">Civitai : <a href="${esc(pv.url)}" target="_blank" onclick="event.stopPropagation()">${esc(pv.name)}${pv.version ? ' · ' + esc(pv.version) : ''} ↗</a></div>` : ''}
@@ -406,7 +418,7 @@ function renderLoras(kind) {
   const card = (x, dim) => {
     const img = adultCard(kind, 'lora:' + x.path) ? '' : pimg(kind, x.pv);
     return `<div class="mcard ck ${prompt.includes('<lora:' + x.name + ':') ? 'sel' : ''} ${dim ? 'dim' : ''}" data-lora="${esc(x.name)}" onclick="toggleLora('${kind}', ${x.i})" title="${esc(x.path)}">
-      ${cardMenu(kind, 'lora:' + x.path)}
+      ${cardMenu(kind, 'lora:' + x.path, x.source === 'Civitai' ? {path: x.path, label: x.pv.found ? x.pv.name : x.name} : null)}
       <div class="mimg">${img ? `<img src="${esc(img)}" loading="lazy" alt="">` : '<span>◇</span>'}</div>
       <div class="n">${esc(x.pv.found ? x.pv.name : x.name)}</div>
       ${x.pv.found && x.pv.url ? `<div class="small muted">Civitai : <a href="${esc(x.pv.url)}" target="_blank" onclick="event.stopPropagation()">${x.pv.version ? esc(x.pv.version) : 'fiche'} ↗</a></div>` : ''}
