@@ -18,7 +18,7 @@ def defaults(hw):
     ram_avail = hw.get("ram", {}).get("available", 0)
     return {
         "ngl": "all", "ctx": 32768, "type_k": "f16", "type_v": "f16", "flash_attn": "on",
-        "n_cpu_moe": 0, "cpu_moe_all": False, "n_cpu_ffn": 0,
+        "n_cpu_moe": 0, "cpu_moe_all": False, "n_cpu_ffn": 0, "moe_cache_mib": 0,
         "threads": cores, "threads_batch": cores, "batch": 2048, "ubatch": 512, "parallel": 1,
         "kv_offload": True, "load_mode": "auto", "swa_full": False,
         "cache_ram": int(min(8192, max(0, ram_avail // 4) // MiB)), "cache_reuse": 0,

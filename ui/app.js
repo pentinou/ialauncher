@@ -186,7 +186,7 @@ async function cancelJob(id) { await api(`/api/jobs/${id}/cancel`, {}); }
 const JOB_TAB = {engine: 'text', download: 'text', analyze: 'text', flyx: 'text', 'gen-download': 'image', 'sd-engine': 'image',
   'music-install': 'music', youtube: 'youtube', 'youtube-install': 'youtube', 'youtube-mp3': 'youtube',
   podcast: 'podcasts', 'podcast-ask': 'podcasts', 'podcast-import': 'podcasts', hermes: 'hermes',
-  studio: 'video', 'comfyui-install': 'video', 'sound-install': 'video'};
+  studio: 'video', 'comfyui-install': 'video', 'sound-install': 'video', optimize: 'text'};
 const TAB_ICON = {text: '💬', image: '🖼', video: '🎬', music: '🎵', youtube: '▶', podcasts: '🎙', hermes: '☤'};
 function jobTab(j) {
   if (j.kind !== 'gen') return JOB_TAB[j.kind] || '';
@@ -243,7 +243,7 @@ async function selectLocal(id) {
     S.profile = d.profile;
     renderProfile();
     if (!S.cfg) S.cfg = defaultCfg();
-    await recommendCfg(true);
+    if (!(await applyOptimized())) await recommendCfg(true);
     renderAgents();
   } catch (e) { $('model-selected').innerHTML = `<div class="warn-item error">${esc(e.message)}</div>`; }
 }
@@ -418,7 +418,7 @@ async function analyzeRepo() {
 // ------------------------------------------------------------------ réglages
 function defaultCfg() {
   const cores = S.hw ? S.hw.cpu.cores : 4;
-  return {ngl: 'all', ctx: 32768, type_k: 'f16', type_v: 'f16', flash_attn: 'on', n_cpu_moe: 0, cpu_moe_all: false, n_cpu_ffn: 0,
+  return {ngl: 'all', ctx: 32768, type_k: 'f16', type_v: 'f16', flash_attn: 'on', n_cpu_moe: 0, cpu_moe_all: false, n_cpu_ffn: 0, moe_cache_mib: 0,
     threads: cores, threads_batch: cores, batch: 2048, ubatch: 512, parallel: 1, kv_offload: true, load_mode: 'auto', swa_full: false,
     cache_ram: 8192, cache_reuse: 0, spec_type: 'none', spec_n_max: 16, draft_model: '', draft_ngl: 'all', reasoning: 'auto', reasoning_budget: -1,
     mmproj_offload: true, devices: [], tensor_split: '', split_mode: '', fit: 'on', port: 8080, host: '127.0.0.1', extra_args: ''};
@@ -428,6 +428,7 @@ const HELP = {
   ctx: `<b>Ce que c’est.</b> La mémoire de travail : tout ce que le modèle « voit » à la fois (votre conversation, vos documents, sa réponse). Compté en jetons (≈ ¾ de mot en français).<br><b>Effet.</b> Chaque jeton du contexte coûte des octets de <i>cache KV</i> (affiché à droite). Doubler le contexte double ce cache. Un contexte réservé mais inutilisé ne ralentit rien, il occupe juste la mémoire.<br><b>Conseil.</b> 8k suffit pour du chat court ; 32k pour travailler sur des documents ; au-delà du contexte d’entraînement du modèle, la qualité se dégrade.`,
   kv: `<b>Ce que c’est.</b> Le cache KV mémorise, pour chaque jeton du contexte et chaque couche d’attention, les « clés » (K) et « valeurs » (V) calculées, pour ne pas tout refaire à chaque nouveau jeton.<br><b>Effet.</b> f16 = précision d’origine. q8_0 = 8 bits : −47 % de mémoire, perte imperceptible. q4_0 = 4 bits : −72 %, perte visible sur les longues réponses. Le K supporte mieux la compression que le V.<br><b>Conseil.</b> Premier levier quand la VRAM manque : q8_0/q8_0. Compresser V exige flash-attention.`,
   flash_attn: `<b>Ce que c’est.</b> Une façon plus astucieuse de calculer l’attention : mêmes résultats, mais sans matérialiser l’énorme matrice (micro-batch × contexte × têtes).<br><b>Effet.</b> Tampon de calcul bien plus petit (regardez la jauge en le désactivant), souvent plus rapide, et indispensable pour quantifier le cache KV.<br><b>Conseil.</b> Toujours « on » sur GPU ; « auto » laisse llama.cpp décider si le backend le supporte.`,
+  moe_cache_mib: `<b>Ce que c’est.</b> Une réserve de VRAM où llama.cpp copie les experts les plus demandés parmi ceux gardés en RAM (--n-cpu-moe).<br><b>Effet.</b> Selon le modèle, la génération peut aller presque deux fois plus vite, mais cette VRAM n’est plus disponible pour les couches : il faut souvent garder un peu plus d’experts en RAM.<br><b>Conseil.</b> Le bouton « ⚡ Optimiser » essaie 2048 Mio et ne le garde que s’il accélère vraiment.`,
   n_cpu_moe: `<b>Ce que c’est.</b> Dans un modèle MoE (mélange d’experts), chaque couche contient plusieurs « experts » dont seuls quelques-uns travaillent pour un jeton donné. Les experts pèsent 80-90 % du modèle mais sont peu sollicités.<br><b>Effet.</b> Les experts des N premières couches restent en RAM ; l’attention et le reste des couches vont sur le GPU. La vitesse baisse peu, la VRAM libérée est énorme.<br><b>Conseil.</b> C’est LE réglage qui fait tourner un MoE bien plus gros que la VRAM. Le bouton « configuration optimale » cherche le plus petit N qui tient.`,
   n_cpu_ffn: `<b>Ce que c’est.</b> L’équivalent pour un modèle dense : la partie « feed-forward » (≈ ⅔ des poids d’une couche) des N premières couches reste en RAM.<br><b>Effet.</b> Plus fin que retirer des couches entières, mais comme toute la couche sert à chaque jeton, la vitesse chute davantage qu’avec les experts d’un MoE.`,
   load_mode: `<b>auto / mmap.</b> Le fichier est « mappé » : le système lit les poids côté CPU depuis le SSD à la demande et les garde en RAM tant qu’il y a de la place. S’il n’y en a pas, il les relit depuis le SSD à chaque jeton : ça fonctionne, mais à quelques jetons par seconde — c’est ce que montre la zone rouge de la jauge SSD.<br><b>none.</b> Copie classique en RAM : échec net si ça ne tient pas, mais aucune relecture surprise.<br><b>mlock / mmap+mlock.</b> Verrouille les poids en RAM (jamais renvoyés sur le disque ni compressés) : latence stable, au prix d’une RAM réservée.<br><b>dio.</b> Lecture directe (saute le cache système) : chargement plus rapide sur NVMe.`,
@@ -491,6 +492,7 @@ function renderSettings() {
   if (p && p.is_moe) h += row('n_cpu_moe', 'Experts MoE en RAM', `--n-cpu-moe · ${p.n_expert} experts / couche`,
     `<input type="range" min="0" max="${nl}" value="${c.cpu_moe_all ? nl : c.n_cpu_moe}" oninput="setCfg('n_cpu_moe', +this.value)" style="width:220px"> ${num('n_cpu_moe', 0, nl)}`,
     `${c.cpu_moe_all ? nl : c.n_cpu_moe} / ${nl} couches` + (S.est ? ` · ${fmtG(S.est.ram.segments.experts)} en RAM` : ''));
+  if (p && p.is_moe && hasGpu && (c.n_cpu_moe > 0 || c.cpu_moe_all)) h += row('moe_cache_mib', 'Cache d’experts en VRAM', '--moe-cache-mib · Mio (0 = aucun)', num('moe_cache_mib', 0, 16384, 256));
   if (p && !p.is_moe && hasGpu) h += row('n_cpu_ffn', 'FFN denses en RAM', '--n-cpu-ffn · réglage fin', `${num('n_cpu_ffn', 0, nl)}`, S.est && S.est.ram.segments.ffn ? fmtG(S.est.ram.segments.ffn) + ' en RAM' : '');
   h += row('load_mode', 'Chargement des poids', '--load-mode · mmap / RAM / SSD', sel('load_mode', [['auto', 'auto (mmap)'], ['mmap', 'mmap'], ['none', 'none — copie en RAM'], ['mlock', 'mlock — verrouillé en RAM'], ['mmap+mlock', 'mmap + mlock'], ['dio', 'dio — lecture directe']]));
   h += '</div><div class="group"><h3 onclick="toggle(\'adv\')">Avancés ▾</h3><div id="adv" class="' + (S.advOpen ? '' : 'hidden') + '">';
@@ -563,6 +565,7 @@ const SEG = {
     ['compute', 'Tampon de calcul', 'var(--c-compute)', 'Résultats intermédiaires d’un micro-batch : dominé par les logits (ubatch × vocabulaire × 4 octets) ; sans flash-attention s’ajoute la matrice d’attention (ubatch × contexte × têtes × 4 octets).'],
     ['mmproj', 'Encodeur vision', 'var(--c-mmproj)', 'Le projecteur multimodal (mmproj) : encode les images en jetons.'],
     ['draft', 'Modèle brouillon', 'var(--c-draft)', 'Décodage spéculatif : poids du petit modèle + son cache KV.'],
+    ['experts', 'Cache d’experts', 'var(--c-experts)', 'Cache en VRAM des experts MoE gardés en RAM (--moe-cache-mib) : les plus demandés y sont copiés.'],
     ['overhead', 'Pilote / CUDA', 'var(--c-overhead)', 'Contexte CUDA (bibliothèques, files de commandes, espace cuBLAS) : ≈ 0,5 Gio incompressible par carte.'],
   ],
   ram: [
@@ -696,7 +699,7 @@ function renderActual(s) {
   const e = S.est, g = e && e.vram[0] ? e.vram[0].segments : null, r = e ? e.ram.segments : null;
   const row = (l, pred, act) => `<tr><td>${l}</td><td>${pred != null ? fmtB(pred) : '—'}</td><td>${act != null ? act.toFixed(0) + ' Mio' : '—'}</td><td>${pred != null && act ? (100 * (act * MiB - pred) / pred).toFixed(0) + ' %' : ''}</td></tr>`;
   let h = `<h3 class="small muted" style="margin:12px 0 4px">PRÉVU vs RÉEL (lu dans le journal ${s.engine === 'flyx' ? 'de FLYX' : 'de llama-server'})</h3><table class="cmp"><tr><th></th><th>prévu</th><th>réel</th><th>écart</th></tr>`;
-  h += row('Poids sur GPU', g ? g.weights + g.experts : null, gpuOf(s.mem.weights));
+  h += row('Poids sur GPU', g ? g.weights : null, gpuOf(s.mem.weights));   // g.experts : le cache d'experts, pas des poids
   h += row('Poids en RAM', r ? r.weights + r.experts + r.ffn : null, cpuOf(s.mem.weights));
   h += row('Cache KV + état récurrent (GPU)', g ? g.kv : null, gpuOf(s.mem.kv) + gpuOf(s.mem.rs));
   h += row('Cache KV (RAM)', r ? r.kv : null, cpuOf(s.mem.kv) + cpuOf(s.mem.rs));
@@ -705,6 +708,45 @@ function renderActual(s) {
   if (s.offloaded) h += `<div class="small muted">Couches déportées : ${s.offloaded[0]} / ${s.offloaded[1]}${s.projected ? ` · projection llama.cpp : ${fmtN(s.projected[0])} Mio sur ${fmtN(s.projected[1])} Mio libres` : ''}${s.rss ? ` · RAM résidente du processus : ${fmtB(s.rss)}` : ''}</div>`;
   h += `<div class="small muted">Le tampon de calcul réel est souvent plus petit que prévu : l’estimation reprend la projection prudente de llama.cpp (--fit), le tampon effectivement réservé recycle ses intermédiaires.</div>`;
   box.innerHTML = h;
+}
+
+// ------------------------------------------------------------------ optimisation (essais réels)
+function setOptMargin(v) {
+  $('opt-margin').value = v; localStorage.optMargin = v;
+  $('opt-margin-v').textContent = (v / 1024).toFixed(1).replace('.', ',') + ' Go';
+}
+async function optimizeModel() {
+  if (!S.model || !S.model.id) { toast('Le modèle doit être téléchargé avant d’être optimisé'); return; }
+  if (S.server && ['ready', 'starting'].includes(S.server.state) && !confirm('Le modèle lancé sera arrêté : l’optimisation le recharge plusieurs fois (quelques minutes). Continuer ?')) return;
+  try {
+    const r = await api('/api/optimize', {model: S.model, goal: $('goal').value, margin_mib: +$('opt-margin').value,
+      port: S.cfg ? S.cfg.port : 8080, extra_args: S.cfg ? S.cfg.extra_args : ''});
+    $('btn-optimize').disabled = true;
+    watchJob(r.job.id, 'opt-job', optimizeDone);
+  } catch (e) { toast('Erreur : ' + e.message, 6000); }
+}
+async function optimizeDone(j) {
+  $('btn-optimize').disabled = false;
+  pollServer();
+  if (j.state === 'done' && S.model && S.model.id) await applyOptimized();
+}
+// Réglage mesuré par une optimisation pour ce modèle et l'objectif choisi : appliqué s'il vaut pour
+// cette machine. Renvoie vrai s'il a été appliqué (sinon la configuration calculée prend le relais).
+async function applyOptimized() {
+  $('opt-info').innerHTML = '';
+  if (!S.model || !S.model.id) return false;
+  let o;
+  try { o = await api(`/api/optimize?id=${S.model.id}&goal=${$('goal').value}`); } catch (e) { return false; }
+  if (!o.cfg) return false;
+  const when = new Date(o.date * 1000).toLocaleDateString('fr-FR');
+  if (!o.valid) { $('opt-info').innerHTML = `<div class="warn-item info">ℹ Ce modèle a été optimisé le ${when} pour une autre machine ou un autre moteur (${esc(o.signature.gpus.join(', ') || 'sans GPU')}, ${esc(o.signature.moteur)}) : relancez ⚡ Optimiser.</div>`; return false; }
+  if (o.trop_lent) { $('opt-info').innerHTML = `<div class="warn-item warn">⚠ Optimisé le ${when} : trop lent sur cette machine (${String(o.tg).replace('.', ',')} jeton/s au mieux). Prenez une quantification plus petite ou un modèle plus petit.</div>`; return false; }
+  S.cfg = Object.assign(defaultCfg(), o.cfg);
+  $('why').classList.remove('hidden');
+  $('why').innerHTML = `<b>⚡ Réglage mesuré par l’optimisation du ${when} : ${String(o.tg).replace('.', ',')} jetons/s en génération, ${Math.round(o.pp)} jetons/s en lecture du prompt${o.libre ? `, ${(o.libre / 1024 ** 3).toFixed(1).replace('.', ',')} Go de VRAM libres` : ''}.</b>
+    <button class="link small" onclick="recommendCfg()">revenir à la configuration calculée</button>`;
+  renderSettings(); runEstimate(); updateCmdline();
+  return true;
 }
 
 // ------------------------------------------------------------------ agents (outils de code)
@@ -889,9 +931,11 @@ async function keepItem(btn, always) {
     checkCleanup();
     setInterval(liveTick, 3000);
     refreshSideJobs(); setInterval(refreshSideJobs, 3000);
+    setOptMargin(localStorage.optMargin || 1024);
     // reprend les tâches en cours (ex. compilation lancée avant un rechargement de page)
     const jobs = await api('/api/jobs');
     for (const j of jobs.filter(j => j.state === 'running' && ['engine', 'download', 'analyze'].includes(j.kind))) watchJob(j.id, j.kind === 'engine' ? 'engine-job' : 'dl-job', j.kind === 'engine' ? refreshEngine : refreshModels);
+    for (const j of jobs.filter(j => j.state === 'running' && j.kind === 'optimize')) { $('btn-optimize').disabled = true; watchJob(j.id, 'opt-job', optimizeDone); }
     // lien direct : ?select=<id de modèle local> ou ?repo=<dépôt HF>
     const q = new URLSearchParams(location.search);
     if (q.get('select')) await selectLocal(q.get('select'));
