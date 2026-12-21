@@ -8,8 +8,8 @@
 # dans le pare-feu de WSL ; WSL doit être en mode réseau « mirrored », vérifié plus bas).
 #
 # Installe aussi la tâche « IA Launcher - surveillance » (surveillance-portier.ps1, toutes les 5 min) :
-# elle relance le portier s'il ne répond plus, WSL s'il est figé, et le pilote NVIDIA si la carte
-# ne répond plus. Journal : %ProgramData%\IA Launcher\surveillance.log
+# elle relance le launcher s'il est figé, le portier s'il ne répond plus, WSL s'il est figé, le pilote
+# NVIDIA si la carte ne répond plus, et en dernier recours le PC. Journal : %ProgramData%\IA Launcher\surveillance.log
 #
 # Enlever : Unregister-ScheduledTask -TaskName "IA Launcher - portier" -Confirm:$false
 #           Unregister-ScheduledTask -TaskName "IA Launcher - surveillance" -Confirm:$false

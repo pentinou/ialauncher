@@ -9,12 +9,16 @@
 # sont recopiées dans le journal.
 #
 # Un problème vu à 2 contrôles de suite (environ 10 min) déclenche, du plus léger au plus lourd :
+#   launcher figé (tourne, muet)    → relance du portier, qui arrête le launcher (relancé à la visite suivante)
 #   portier muet, WSL répond        → arrêt du portier dans WSL, puis relance de sa tâche
 #   portier muet, WSL ne répond pas → arrêt de WSL (wsl --shutdown), puis relance du portier
 #   carte en panne vue de WSL       → arrêt de WSL et relance ; encore en panne ensuite → pilote
 #   carte en panne vue de Windows   → arrêt de WSL, redémarrage du pilote NVIDIA (écran noir
-#                                     quelques secondes), relance du portier ; une fois par heure au plus
-# Jamais de redémarrage du PC. Arrêter WSL coupe tout ce qui y tourne, pas seulement le launcher.
+#                                     quelques secondes), relance du portier
+#   carte encore en panne moins d'une heure après le redémarrage du pilote → redémarrage du PC,
+#                                     annoncé 1 min avant (« shutdown /a » l'annule) ; pas d'autre
+#                                     tant que la carte n'a pas été revue en bon état (pas de boucle)
+# Arrêter WSL coupe tout ce qui y tourne, pas seulement le launcher.
 # Rien n'est fait si la tâche du portier est absente ou désactivée.
 #
 # Journal : %ProgramData%\IA Launcher\surveillance.log (changements d'état et actions seulement).
@@ -78,7 +82,8 @@ function GpuWindows {
 function Portier {
     # l'état renvoyé par le portier, ou $null s'il ne répond pas
     try {
-        $e = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 "http://127.0.0.1:$Port/__portier__").Content | ConvertFrom-Json
+        # 45 s : le portier attend nvidia-smi (20 s au plus) puis le launcher (15 s au plus)
+        $e = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 45 "http://127.0.0.1:$Port/__portier__").Content | ConvertFrom-Json
         if ($e.portier -eq "ok") { return $e }
     } catch {}
     $null
@@ -146,6 +151,15 @@ function Relancer([string]$quoi, [string]$raison) {
     Noter "portier toujours muet 2 min après la relance"
 }
 
+function RedemarrerPc([string]$raison) {
+    Noter "ACTION, $raison : redémarrage du PC dans 1 min (« shutdown /a » l'annule)"
+    if ($Simulation) { return }
+    $message = "IA Launcher : la carte NVIDIA ne répond plus malgré le redémarrage du pilote. " +
+               "Redémarrage du PC dans 1 minute (pour l'annuler : shutdown /a)."
+    $r = Lancer "shutdown.exe" "/r /t 60 /c `"$message`"" 30
+    if (-not $r.fini -or $r.code -ne 0) { Noter "shutdown a échoué (code $($r.code)) : $($r.sortie)" }
+}
+
 if ($MyInvocation.InvocationName -eq ".") { return }   # chargé pour essai : fonctions seulement
 
 $t = Get-ScheduledTask -TaskName $Tache -ErrorAction SilentlyContinue
@@ -155,7 +169,7 @@ if ((Test-Path -LiteralPath $journal) -and (Get-Item -LiteralPath $journal).Leng
     $lignes = @(Get-Content -LiteralPath $journal -Encoding UTF8)
     $lignes[-1000..-1] | Set-Content -LiteralPath $journal -Encoding UTF8
 }
-$etat = @{ portier = 0; gpuWsl = 0; gpuWindows = 0; relanceWslPourGpu = ""; pilote = ""; controle = "" }
+$etat = @{ portier = 0; launcher = 0; gpuWsl = 0; gpuWindows = 0; relanceWslPourGpu = ""; pilote = ""; redemarrage = ""; controle = "" }
 if (Test-Path -LiteralPath $fichierEtat) {
     try { (Get-Content -Raw -LiteralPath $fichierEtat | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $etat[$_.Name] = $_.Value } } catch {}
 }
@@ -177,7 +191,14 @@ $p = Portier
 $gw = GpuWindows
 Suivre "portier" $(if (-not $p) { "ne répond pas" }) "portier"
 Suivre "gpuWindows" $(if ($gw -and $gw -ne "ok") { $gw }) "carte vue de Windows"
-if ($p) { Suivre "gpuWsl" $(if ($p.gpu -and $p.gpu -ne "ok") { $p.gpu }) "carte vue de WSL" }   # portier muet : inconnu
+if ($p) {   # portier muet : inconnus
+    Suivre "gpuWsl" $(if ($p.gpu -and $p.gpu -ne "ok") { $p.gpu }) "carte vue de WSL"
+    Suivre "launcher" $(if ($p.launcher -eq "figé") { "figé (il tourne mais ne répond plus)" }) "launcher"
+}
+if ($etat.redemarrage -and $p -and $etat.gpuWindows -eq 0 -and $etat.gpuWsl -eq 0) {
+    Noter "carte de nouveau en bon état depuis le redémarrage du PC"
+    $etat.redemarrage = ""
+}
 
 $action = $null
 if ($etat.gpuWindows -ge 2) {
@@ -192,16 +213,24 @@ if ($etat.gpuWindows -ge 2) {
     } else {
         $action = "wsl"; $raison = "carte en panne vue de WSL ($($p.gpu))"; $etat.relanceWslPourGpu = (Get-Date).ToString("o")
     }
+} elseif ($etat.launcher -ge 2) {
+    $action = "portier"; $raison = "launcher figé"
 }
 if ($action -eq "pilote" -and (IlYaMoinsDe $etat.pilote 60)) {
-    Noter ("$raison : pilote déjà redémarré à {0:HH:mm}, rien de plus pendant une heure (redémarrer le PC si besoin)" -f [datetime]$etat.pilote)
-    $action = $null
+    # le redémarrage du pilote n'a pas suffi : celui du PC, une seule fois tant que la carte n'est pas revenue
+    if ($etat.redemarrage) {
+        Noter ("{0} : PC déjà redémarré le {1:dd/MM à HH:mm} sans que la carte revienne, rien de plus (à voir sur place)" -f $raison, [datetime]$etat.redemarrage)
+        $action = $null
+    } else {
+        $action = "pc"; $raison = "{0}, malgré le redémarrage du pilote à {1:HH:mm}" -f $raison, [datetime]$etat.pilote
+    }
     $etat.gpuWindows = 0; $etat.gpuWsl = 0
 }
 if ($action) {
     if ($action -eq "pilote") { $etat.pilote = (Get-Date).ToString("o"); $etat.relanceWslPourGpu = "" }
-    $etat.portier = 0; $etat.gpuWsl = 0; $etat.gpuWindows = 0
+    if ($action -eq "pc") { $etat.redemarrage = (Get-Date).ToString("o") }
+    $etat.portier = 0; $etat.launcher = 0; $etat.gpuWsl = 0; $etat.gpuWindows = 0
     $etat | ConvertTo-Json | Set-Content -LiteralPath $fichierEtat -Encoding UTF8   # noté avant : une relance de WSL peut durer
-    Relancer $action $raison
+    if ($action -eq "pc") { RedemarrerPc $raison } else { Relancer $action $raison }
 }
 $etat | ConvertTo-Json | Set-Content -LiteralPath $fichierEtat -Encoding UTF8
