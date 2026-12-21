@@ -25,8 +25,9 @@ seule cette machine (127.0.0.1) : portail sur la même machine. Portail sur une 
 machine : --allow 127.0.0.1,ADRESSE_DU_PORTAIL.
 
 GET /__portier__ : contrôle de santé, sans réveiller le launcher ni compter comme une activité.
-Renvoie l'état du launcher et celui de la carte NVIDIA vue d'ici (nvidia-smi) ; sous WSL, la
-tâche Windows de surveillance (windows/surveillance-portier.ps1) s'en sert.
+Renvoie l'état du launcher (« figé » s'il tourne mais ne répond plus) et celui de la carte NVIDIA
+vue d'ici (nvidia-smi) ; sous WSL, la tâche Windows de surveillance (windows/surveillance-portier.ps1)
+s'en sert.
 """
 import argparse
 import http.client
@@ -64,6 +65,7 @@ class Launcher:
         self.proc = None
         self.port = None
         self.pret = False
+        self.depuis = 0   # heure du dernier démarrage
         self.verrou = threading.Lock()
         self.derniere = time.time()
         self.connexions = 0
@@ -80,7 +82,7 @@ class Launcher:
         with self.verrou:
             if self.vivant():
                 return
-            self.pret, self.port = False, None
+            self.pret, self.port, self.depuis = False, None, time.time()
             print(f"[{time.strftime('%T')}] démarrage d'IA Launcher", flush=True)
             # port 0 impossible (il choisit le premier libre à partir de celui demandé) :
             # on lit le port réel dans sa première ligne « IA Launcher : http://127.0.0.1:NNNN »
@@ -141,6 +143,23 @@ class Launcher:
         except (OSError, ValueError):
             return True   # dans le doute, on n'arrête pas
         return a.get("occupe") or time.time() - a.get("derniere_requete", 0) < self.idle
+
+    def etat(self):
+        """Pour la surveillance : "arrêté", "démarrage", "prêt", ou "figé" s'il tourne sans répondre
+        (déjà prêt, ou lancé depuis plus de 5 min)."""
+        if not self.vivant():
+            return "arrêté"
+        if self.port:
+            try:
+                c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+                c.request("GET", "/api/activity")   # ne compte pas comme une activité
+                ok = c.getresponse().status == 200
+                c.close()
+                if ok:
+                    return "prêt"
+            except (OSError, http.client.HTTPException):
+                pass
+        return "figé" if self.pret or time.time() - self.depuis > 300 else "démarrage"
 
     def suivi_podcasts(self):
         """Y a-t-il un abonnement ? (fichier de l'onglet Podcasts, lu sans démarrer le launcher)"""
@@ -211,9 +230,7 @@ def fabriquer_handler(lanceur, autorisees):
                 print(f"[{time.strftime('%T')}] refusé : {self.client_address[0]}", flush=True)
                 return self._repondre(403, "text/plain; charset=utf-8", "Accès refusé".encode())
             if self.command == "GET" and self.path == "/__portier__":
-                etat = {"portier": "ok", "gpu": etat_gpu(),
-                        "launcher": "prêt" if lanceur.vivant() and lanceur.pret else
-                                    "démarrage" if lanceur.vivant() else "arrêté"}
+                etat = {"portier": "ok", "gpu": etat_gpu(), "launcher": lanceur.etat()}
                 self.close_connection = True   # la surveillance n'y revient pas : sinon elle coupe, et une erreur s'affiche
                 return self._repondre(200, "application/json; charset=utf-8", json.dumps(etat, ensure_ascii=False).encode())
             lanceur.derniere = time.time()
