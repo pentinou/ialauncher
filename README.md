@@ -140,6 +140,22 @@ dans le pare-feu et vérifie que WSL partage l'adresse du PC (`networkingMode=mi
 arrêter), `--port`, `--podcasts 21600` (s'il y a un abonnement à un podcast, le portier réveille le
 launcher toutes les 6 h pour qu'il cherche les nouveaux épisodes ; `0` = jamais). Vérifier depuis le portail : `curl -I http://ADRESSE_DU_CALCUL:8765`
 → `200` (`403` : adresse non autorisée ; pas de réponse : pare-feu ou mode réseau de WSL).
+`GET /__portier__` donne l'état du portier, du launcher et de la carte NVIDIA, sans réveiller le launcher.
+
+Sous WSL, le script installe aussi une **surveillance** (tâche « IA Launcher - surveillance »,
+toutes les 5 min). Un problème vu à deux passages de suite déclenche une relance, de la plus
+légère à la plus lourde :
+
+| Problème | Relance |
+|---|---|
+| le portier ne répond plus, WSL répond | le portier seul |
+| WSL ne répond plus | WSL (`wsl --shutdown`), puis le portier |
+| la carte NVIDIA ne répond plus dans WSL | WSL ; si la carte ne répond toujours pas, le pilote |
+| la carte ne répond plus sous Windows | le pilote NVIDIA (`pnputil /restart-device`, écran noir quelques secondes), une fois par heure au plus |
+
+Arrêter WSL coupe tout ce qui y tourne. La surveillance ne redémarre jamais le PC et ne fait
+rien si la tâche du portier est désactivée. Son journal, `%ProgramData%\IA Launcher\surveillance.log`,
+recopie aussi les erreurs du pilote NVIDIA (`nvlddmkm`, réinitialisations « TDR »).
 
 ### 3. Le portail
 
@@ -865,6 +881,7 @@ linux/
   installer-logs.sh, logrotate-ialauncher   journaux dans /var/log/ialauncher, roulement par logrotate
 windows/
   installer-portier.ps1  démarrage automatique sous WSL (tâche planifiée, pare-feu de WSL)
+  surveillance-portier.ps1  relance du portier, de WSL ou du pilote NVIDIA s'ils ne répondent plus
 ```
 
 Pour vérifier l'inventaire matériel seul : `python3 -m launcher.hardware`.
@@ -920,6 +937,8 @@ sudo rm -r /var/log/ialauncher /etc/logrotate.d/ialauncher                      
 
 ```powershell
 Unregister-ScheduledTask -TaskName "IA Launcher - portier" -Confirm:$false   # Windows + WSL (administrateur)
+Unregister-ScheduledTask -TaskName "IA Launcher - surveillance" -Confirm:$false
+Remove-Item -Recurse "$env:ProgramFiles\IA Launcher", "$env:ProgramData\IA Launcher"
 Remove-NetFirewallHyperVRule -Name "IA-Launcher-portier"
 ```
 

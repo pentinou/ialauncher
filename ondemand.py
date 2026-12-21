@@ -23,12 +23,17 @@ avec mot de passe…) : comme le launcher, le portier n'a PAS d'authentification
 --allow liste les adresses acceptées (les autres reçoivent un refus 403). Par défaut,
 seule cette machine (127.0.0.1) : portail sur la même machine. Portail sur une autre
 machine : --allow 127.0.0.1,ADRESSE_DU_PORTAIL.
+
+GET /__portier__ : contrôle de santé, sans réveiller le launcher ni compter comme une activité.
+Renvoie l'état du launcher et celui de la carte NVIDIA vue d'ici (nvidia-smi) ; sous WSL, la
+tâche Windows de surveillance (windows/surveillance-portier.ps1) s'en sert.
 """
 import argparse
 import http.client
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -179,6 +184,21 @@ class Launcher:
                 self.arreter(f"{self.idle} s sans activité")
 
 
+def etat_gpu():
+    """La carte NVIDIA répond-elle ? "ok", un message d'erreur, ou None sans carte NVIDIA."""
+    smi = shutil.which("nvidia-smi")
+    if not smi:
+        return None
+    try:
+        r = subprocess.run([smi, "--query-gpu=name", "--format=csv,noheader"],
+                           capture_output=True, text=True, timeout=20)
+    except subprocess.TimeoutExpired:
+        return "nvidia-smi ne répond pas (20 s)"
+    if r.returncode != 0:
+        return (r.stdout + r.stderr).strip()[:300] or f"nvidia-smi : code {r.returncode}"
+    return "ok"
+
+
 def fabriquer_handler(lanceur, autorisees):
     class Portier(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -190,6 +210,12 @@ def fabriquer_handler(lanceur, autorisees):
             if autorisees and self.client_address[0] not in autorisees:
                 print(f"[{time.strftime('%T')}] refusé : {self.client_address[0]}", flush=True)
                 return self._repondre(403, "text/plain; charset=utf-8", "Accès refusé".encode())
+            if self.command == "GET" and self.path == "/__portier__":
+                etat = {"portier": "ok", "gpu": etat_gpu(),
+                        "launcher": "prêt" if lanceur.vivant() and lanceur.pret else
+                                    "démarrage" if lanceur.vivant() else "arrêté"}
+                self.close_connection = True   # la surveillance n'y revient pas : sinon elle coupe, et une erreur s'affiche
+                return self._repondre(200, "application/json; charset=utf-8", json.dumps(etat, ensure_ascii=False).encode())
             lanceur.derniere = time.time()
             if not lanceur.vivant() or not lanceur.pret:
                 lanceur.demarrer()
