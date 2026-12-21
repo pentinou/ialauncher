@@ -7,7 +7,13 @@
 # Portail sur une autre machine : ajouter  -Autorisees ADRESSE_DU_PORTAIL  (le port est alors ouvert
 # dans le pare-feu de WSL ; WSL doit être en mode réseau « mirrored », vérifié plus bas).
 #
+# Installe aussi la tâche « IA Launcher - surveillance » (surveillance-portier.ps1, toutes les 5 min) :
+# elle relance le portier s'il ne répond plus, WSL s'il est figé, et le pilote NVIDIA si la carte
+# ne répond plus. Journal : %ProgramData%\IA Launcher\surveillance.log
+#
 # Enlever : Unregister-ScheduledTask -TaskName "IA Launcher - portier" -Confirm:$false
+#           Unregister-ScheduledTask -TaskName "IA Launcher - surveillance" -Confirm:$false
+#           Remove-Item -Recurse "$env:ProgramFiles\IA Launcher", "$env:ProgramData\IA Launcher"
 #           Remove-NetFirewallHyperVRule -Name "IA-Launcher-portier"
 
 param(
@@ -26,8 +32,10 @@ $ErrorActionPreference = "Stop"
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $admin) {
-    $copie = Join-Path $env:TEMP "ialauncher-installer-portier.ps1"
-    Copy-Item -LiteralPath $PSCommandPath -Destination $copie -Force
+    $copie = Join-Path $env:TEMP "ialauncher-installer"   # avec le script de surveillance, à côté
+    New-Item -ItemType Directory -Force -Path $copie | Out-Null
+    Copy-Item -LiteralPath $PSCommandPath, (Join-Path $PSScriptRoot "surveillance-portier.ps1") -Destination $copie -Force
+    $copie = Join-Path $copie (Split-Path -Leaf $PSCommandPath)
     $arguments = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-NoExit", "-File", "`"$copie`"",
                    "-Dossier", "`"$Dossier`"", "-Port", $Port, "-Idle", $Idle, "-Compte", "`"$Compte`"")
     if ($Autorisees) { $arguments += @("-Autorisees", "`"$Autorisees`"") }
@@ -69,6 +77,26 @@ $arret = "pkill -f '[o]ndemand\.py --port $Port '; pkill -f '[i]alauncher\.py --
 & "$env:SystemRoot\System32\wsl.exe" @cible -e sh -c $arret
 Register-ScheduledTask -TaskName $nom -Action $action -Trigger $declencheurs -Principal $principal `
     -Settings $reglages -Description "Portier à la demande d'IA Launcher (WSL, port $Port)" -Force | Out-Null
+
+# Surveillance toutes les 5 min, avec les droits administrateur (arrêt de WSL, redémarrage du pilote) :
+# copiée hors de WSL (lisible même quand WSL est figé), dans un dossier que seuls les administrateurs
+# peuvent modifier. Première passe dans 5 min, le temps que le portier redémarre.
+$dossierSurv = Join-Path $env:ProgramFiles "IA Launcher"
+New-Item -ItemType Directory -Force -Path $dossierSurv | Out-Null
+$surv = Join-Path $dossierSurv "surveillance-portier.ps1"
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot "surveillance-portier.ps1") -Destination $surv -Force
+$argSurv = @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "`"$surv`"", "-Port", $Port, "-Tache", "`"$nom`"")
+if ($Distro) { $argSurv += @("-Distro", "`"$Distro`"") }
+if ($Utilisateur) { $argSurv += @("-Utilisateur", "`"$Utilisateur`"") }
+Register-ScheduledTask -TaskName "IA Launcher - surveillance" `
+    -Action (New-ScheduledTaskAction -Execute "powershell.exe" -Argument ($argSurv -join " ")) `
+    -Trigger (New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5) -RepetitionInterval (New-TimeSpan -Minutes 5)) `
+    -Principal (New-ScheduledTaskPrincipal -UserId $Compte -LogonType S4U -RunLevel Highest) `
+    -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+        -ExecutionTimeLimit (New-TimeSpan -Minutes 10) -MultipleInstances IgnoreNew) `
+    -Description "Surveillance du portier d'IA Launcher et de la carte NVIDIA (journal : $env:ProgramData\IA Launcher\surveillance.log)" `
+    -Force | Out-Null
+Write-Host "Surveillance installée : journal dans $env:ProgramData\IA Launcher\surveillance.log"
 
 if ($Autorisees) {
     # Portail sur une autre machine : WSL doit partager l'adresse du PC (mode « mirrored ») …
