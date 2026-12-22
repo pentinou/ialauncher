@@ -196,8 +196,12 @@ def _ytdlp(args, timeout=120):
     if ffmpeg_bin():   # rediffusions récentes de directs : servies en m3u8, que yt-dlp assemble avec ffmpeg
         cmd[2:2] = ["--ffmpeg-location", ffmpeg_bin()]
     r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
-    if r.returncode != 0 and "HTTP Error 403" in r.stderr:   # refus passager de YouTube : un 2e essai passe
-        time.sleep(5)
+    # YouTube refuse au hasard environ un téléchargement sur quatre (403 dès le début, même client,
+    # mêmes paramètres) : chaque nouvel essai reçoit une autre adresse, et passe le plus souvent
+    for attente in (5, 15, 30):
+        if r.returncode == 0 or "HTTP Error 403" not in r.stderr:
+            break
+        time.sleep(attente)
         r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     if r.returncode != 0:
         err = [line for line in r.stderr.splitlines() if "ERROR" in line] or r.stderr.splitlines()[-1:]
