@@ -493,6 +493,11 @@ Beaucoup de vidéos durent 15 minutes pour une information qui tient en une lign
   ne disant pas qui parle, un intervenant n'est nommé que s'il est reconnaissable (débat aux
   camps nommés, invité d'une interview) ; les animateurs habituels d'un podcast restent
   « les animateurs » ;
+- **Divers** : ce que le résumé a laissé de côté et qui peut intéresser (nouvelles au-delà des
+  5 points, avis sur autre chose que le thème, conseils, chiffres), 12 lignes au plus, avec le
+  moment de la vidéo en lien pour vérifier. Le modèle est interrogé une seconde fois, juste après
+  le résumé : quelques secondes de plus. L'encart n'apparaît pas s'il n'y a rien à y mettre ;
+  pour un ancien résumé, « refaire le résumé » l'ajoute sans nouvelle transcription ;
 - **une fenêtre de questions** : le modèle répond d'après ce qui est dit dans la vidéo, en
   citant le moment (mm:ss), et dit quand la vidéo n'aborde pas la question.
 

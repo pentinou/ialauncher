@@ -2,7 +2,7 @@
    de l'onglet YouTube (même modèle, même langue, mêmes questions libres). Deux galeries : les
    abonnements (importables de Podcast Addict ; nouveaux épisodes signalés chaque jour, résumés au
    clic, ou tout seuls en « résumé auto ») et les épisodes isolés (résumés sans abonnement).
-   Réutilise app.js, gen.js et youtube.js ($, api, esc, toast, watchJob, LS, ytText, ytDetailHtml, ytDuree, ytMinSec, ytMsgs). */
+   Réutilise app.js, gen.js et youtube.js ($, api, esc, toast, watchJob, LS, ytText, ytDetailHtml, ytDiversHtml, ytDuree, ytMinSec, ytMsgs). */
 'use strict';
 
 const P = {status: null, item: null, asking: false, open: null, eps: {}, pick: null};   // eps : derniers épisodes lus, par podcast ; pick : choix d'un épisode isolé
@@ -248,6 +248,7 @@ function pcShow(item) {
     <p class="muted small">${esc(m.channel || '')} · ${pcDate(m.date)} · ${ytDuree(m.duration)} · transcrit par Whisper (${esc((m.subs || {}).lang || '?')}) · ${fmtN(item.words)} mots lus en ${item.seconds} s
       <button class="link" onclick="pcRun('', '${m.id}', true)" title="redemande un résumé au modèle, sur la transcription déjà faite">refaire le résumé</button></p>
     ${s.points.map(p => `<details class="yt-point"><summary>${esc(p.phrase)}</summary><div class="yt-det">${ytDetailHtml(p.detail)}</div></details>`).join('')}
+    ${ytDiversHtml(s.divers)}
     <h2>Une question sur l’épisode ?</h2>
     <div id="pc-chat" class="chat">${item.questions.map(ytMsgs).join('') || '<span class="muted small">Le modèle répond d’après ce qui est dit dans l’épisode, en citant le moment (mm:ss).</span>'}</div>
     <div class="composer">

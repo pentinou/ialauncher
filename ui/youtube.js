@@ -17,7 +17,7 @@ async function loadYoutube() {
         </div>
         <div id="yt-mp3-job"></div>
         <div id="yt-mp3-list"></div></section>
-      <section class="card"><h1>Résumer une vidéo YouTube ${infoTip(`Collez l'adresse d'une vidéo : le launcher lit les sous-titres écrits par son auteur (pour une vidéo ni française ni anglaise, sa traduction française ou anglaise s'il en a fait une), sinon il transcrit l'audio avec Whisper — jamais les sous-titres automatiques de YouTube, trop fautifs. Le modèle de texte lancé en tire <b>l'essentiel en une phrase</b>, un point par sujet si la vidéo en aborde plusieurs. Cliquez une phrase pour l'explication détaillée ; posez vos propres questions en dessous.`)}</h1>
+      <section class="card"><h1>Résumer une vidéo YouTube ${infoTip(`Collez l'adresse d'une vidéo : le launcher lit les sous-titres écrits par son auteur (pour une vidéo ni française ni anglaise, sa traduction française ou anglaise s'il en a fait une), sinon il transcrit l'audio avec Whisper — jamais les sous-titres automatiques de YouTube, trop fautifs. Le modèle de texte lancé en tire <b>l'essentiel en une phrase</b>, un point par sujet si la vidéo en aborde plusieurs. Cliquez une phrase pour l'explication détaillée ; <b>Divers</b> réunit ce que le résumé a laissé de côté ; posez vos propres questions en dessous.`)}</h1>
       <div id="yt-tools"></div>
       <div class="row-inline">
         <input id="yt-url" placeholder="https://www.youtube.com/watch?v=…" size="50" onkeydown="if(event.key==='Enter')ytRun()">
@@ -170,6 +170,14 @@ function ytWho(name) {
 }
 const ytInline = (t) => esc(String(t || '').trim()).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
 
+// Encart « Divers » : ce que le résumé a laissé de côté. `lien(t)` donne l'adresse du moment (s'il y en a une).
+function ytDiversHtml(divers, lien) {
+  if (!divers || !divers.length) return '';
+  const moment = (t) => t == null ? '' : `<span class="yt-t">${lien ? `<a href="${esc(lien(t))}" target="_blank" rel="noopener">` : ''}${ytMinSec(t) || '0:00'}${lien ? '</a>' : ''}</span> `;
+  return `<h2>Divers</h2><div class="yt-point yt-det"><ul>${divers.map(x =>
+    `<li>${moment(x.t)}${x.qui ? ytWho(x.qui) + ' ' : ''}${ytInline(x.texte)}</li>`).join('')}</ul></div>`;
+}
+
 // Texte du modèle → HTML : lignes « - » en puces (deux espaces de retrait = sous-puce),
 // les autres en paragraphes, **…** en gras. Les anciens résumés rédigés en paragraphe s'affichent tels quels.
 function ytText(s) {
@@ -206,6 +214,7 @@ function ytShow(item) {
     <p class="muted small">${esc(m.channel || '')} · ${ytDuree(m.duration)} · ${subs}${skip} · ${fmtN(item.words)} mots lus en ${item.seconds} s
       <button class="link" onclick="ytRun(true)" title="redemande un résumé au modèle, sur la transcription déjà faite (rapide : pas de nouvelle transcription)">refaire le résumé</button></p>
     ${s.points.map(p => `<details class="yt-point"><summary>${esc(p.phrase)}</summary><div class="yt-det">${ytDetailHtml(p.detail)}</div></details>`).join('')}
+    ${ytDiversHtml(s.divers, t => `https://www.youtube.com/watch?v=${m.id}&t=${t}s`)}
     <h2>Une question sur la vidéo ?</h2>
     <div id="yt-chat" class="chat">${item.questions.map(ytMsgs).join('') || '<span class="muted small">Le modèle répond d’après ce qui est dit dans la vidéo, en citant le moment (mm:ss). La première question est la plus longue : il relit la transcription.</span>'}</div>
     <div class="composer">

@@ -340,6 +340,23 @@ SCHEMA = {"anyOf": [
         "sujets": {"type": "array", "minItems": 2, "maxItems": 10, "items": {"type": "string"}},
         "points": {"type": "array", "minItems": 2, "maxItems": 5, "items": _POINT}}}]}
 
+# « Divers » : demandé dans un second tour, après le résumé. Le modèle voit ce qu'il a déjà
+# retenu, la consigne du résumé ne change pas, et llama-server garde la transcription en cache
+# (quelques secondes de plus). Une revue d'actualité y retrouve les nouvelles au-delà de 5 points.
+DIVERS = """Relis la transcription et donne maintenant « divers » : ce qu'elle contient d'intéressant pour l'auditeur et qui n'est PAS dans ton résumé.
+« sans_point », à remplir en premier : les entrées de « sujets » dont aucun point de ton résumé ne parle ([] s'il n'y en a pas ou si le résumé n'a pas de « sujets »).
+« divers » : un élément pour chaque entrée de « sans_point », et en plus ce que tu trouves d'autre : sujet secondaire, avis ou prédiction sur autre chose que le thème, conseil, recommandation (livre, outil, jeu, film…), chiffre ou anecdote qui apprend quelque chose. 0 à 12 éléments, dans l'ordre de la vidéo. Chacun a :
+  « texte » : l'information elle-même en une ligne, compréhensible sans avoir vu la vidéo (pas « ils parlent de X »).
+  « qui » : la personne dont c'est l'avis ; "" pour un fait. Mêmes règles que pour le résumé : si la transcription ne nomme pas elle-même celui qui parle, ne devine pas son nom, ni ici ni dans « texte » (« les intervenants », « un animateur »).
+  « moment » : le repère [mm:ss] placé juste avant le passage, recopié tel quel.
+Recopie exactement les noms de produits, les modèles et les chiffres de la transcription, sans les corriger ni les compléter ; garde les conditions qui changent le sens (« avec l'upscaling », « selon une rumeur »).
+Jamais : une nouvelle qui a déjà son point, une redite ou une précision du résumé, un sponsor, une promotion, une demande d'abonnement ou de soutien, le programme de la chaîne ou du prochain épisode, la vie privée ou familiale des intervenants, une plaisanterie, du bavardage. S'il n'y a rien d'intéressant, renvoie une liste vide : ne remplis pas pour remplir."""
+_DIVERS = {"type": "object", "required": ["sans_point", "divers"], "properties": {
+    "sans_point": {"type": "array", "maxItems": 10, "items": {"type": "string"}},
+    "divers": {"type": "array", "maxItems": 12, "items": {
+        "type": "object", "required": ["texte", "qui", "moment"],
+        "properties": {k: {"type": "string"} for k in ("texte", "qui", "moment")}}}}}
+
 
 def _prompt(data):
     """Titre + transcription en texte suivi : un titre « ## » à chaque chapitre et un
@@ -409,14 +426,40 @@ def _tokens(base_url, messages):
         return len(json.loads(r.read())["tokens"]) + 50 * len(messages)
 
 
+def _format(name, schema):
+    return {"type": "json_schema", "json_schema": {"name": name, "schema": schema}}
+
+
+def _divers(messages, base_url, timeout):
+    """Ce que le résumé (dernier message) a laissé de côté : [{"texte", "qui", "t"}], `t` en
+    secondes, ou None si le modèle cite un repère absent de la transcription."""
+    text, _ = _chat(base_url, {"messages": [*messages, {"role": "user", "content": DIVERS}],
+                               "max_tokens": 3000,   # réponse qui tourne en boucle : JSON coupé, donc écarté
+                               "response_format": _format("divers", _DIVERS)}, timeout)
+    marks = set(re.findall(r"^\[(\d+:\d\d)\]", messages[1]["content"], re.M))
+    out = []
+    for d in json.loads(text)["divers"]:
+        m = d["moment"].strip(" []")
+        t = int(m.split(":")[0]) * 60 + int(m.split(":")[1]) if m in marks else None
+        if d["texte"].strip():
+            out.append({"texte": d["texte"], "qui": d["qui"], "t": t})
+    return sorted(out, key=lambda d: (d["t"] is None, d["t"] or 0))
+
+
 def summarize(job, data, llm, base_url, timeout=900, system=SYSTEM):
-    """Résumé par le llama-server : {"points": [{"phrase", "detail": [puces]}]}."""
+    """Résumé par le llama-server : {"points": [{"phrase", "detail": [puces]}], "divers": […]}."""
     messages = [{"role": "system", "content": _in_lang(system)}, {"role": "user", "content": _prompt(data)}]
     # `llm(job, besoin)` relance le modèle avec plus de contexte si la transcription n'y tient pas
     base_url = llm(job, _tokens(base_url, messages) + 8192)   # + la réponse (sous-puces comprises)
     text, stats = _chat(base_url, {"messages": messages,
-        "response_format": {"type": "json_schema", "json_schema": {"name": "resume", "schema": SCHEMA}}}, timeout)
-    return {**json.loads(text), **stats}
+        "response_format": _format("resume", SCHEMA)}, timeout)
+    summary = {**json.loads(text), "divers": [], **stats}
+    job.set(detail="recherche de ce que le résumé a laissé de côté…")
+    try:
+        summary["divers"] = _divers([*messages, {"role": "assistant", "content": text}], base_url, timeout)
+    except (OSError, ValueError, KeyError) as e:   # le résumé, lui, est fait : on le garde
+        job.logline(f"« Divers » non établi : {e}")
+    return summary
 
 
 SYSTEM_QUESTION = """Tu réponds aux questions d'une personne sur une vidéo YouTube qu'elle n'a pas regardée.
