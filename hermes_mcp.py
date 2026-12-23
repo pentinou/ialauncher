@@ -121,6 +121,9 @@ def _texte_resume(item):
         for d in p.get("detail", []):
             out.append(f"  - {d.get('texte', '')}" + (f" ({d['qui']})" if d.get("qui") else ""))
             out += [f"    · {x}" for x in d.get("plus", [])]
+    if s.get("divers"):
+        out.append("Divers :")
+        out += [f"  - {d['texte']}" + (f" ({d['qui']})" if d.get("qui") else "") for d in s["divers"]]
     if s.get("sujets"):
         out.append("Sujets : " + ", ".join(map(str, s["sujets"])))
     return "\n".join(out)
